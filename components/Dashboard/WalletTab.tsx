@@ -15,13 +15,29 @@ import {
   Clock,
   Sparkles,
   Lock,
+  ExternalLink,
+  RefreshCw,
 } from "lucide-react";
 import { formatNaira } from "@/lib/utils/format";
+import { verifyCheckoutPayment } from "@/lib/api/client";
 import styles from "./WalletTab.module.scss";
 
 interface WalletTabProps {
   balance: number;
-  onFundWallet: (amount: number, gateway: "palmpay", senderName: string) => Promise<void>;
+  onFundWallet: (
+    amount: number,
+    gateway: "sociopay" | "palmpay",
+    senderName?: string
+  ) => Promise<{
+    reference?: string;
+    checkoutUrl?: string;
+    accountDetails?: {
+      bankName: string;
+      accountNumber: string;
+      accountName: string;
+    };
+    instructions?: string;
+  } | void>;
 }
 
 const PRESET_AMOUNTS = [5000, 10000, 25000, 50000, 100000, 250000];
@@ -31,10 +47,19 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
   const [customAmount, setCustomAmount] = useState<string>("25000");
   const [senderAccountName, setSenderAccountName] = useState<string>("");
   const [nameError, setNameError] = useState<string | null>(null);
-  const [selectedGateway, setSelectedGateway] = useState<"palmpay">("palmpay");
+  const [selectedGateway, setSelectedGateway] = useState<"sociopay" | "palmpay">("sociopay");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [fundingSuccessMessage, setFundingSuccessMessage] = useState<string | null>(null);
+
+  // Sociopay active session state
+  const [sociopaySession, setSociopaySession] = useState<{
+    reference: string;
+    checkoutUrl?: string;
+    amount: number;
+  } | null>(null);
+  const [isCheckingStatus, setIsCheckingStatus] = useState<boolean>(false);
+  const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
 
   const handlePresetClick = (amount: number) => {
     setSelectedAmount(amount);
@@ -60,7 +85,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
       return;
     }
 
-    if (!senderAccountName.trim()) {
+    if (selectedGateway === "palmpay" && !senderAccountName.trim()) {
       setNameError("Please enter your account name so we know who sent what.");
       const inputEl = document.getElementById("senderAccountNameInput");
       inputEl?.focus();
@@ -70,16 +95,71 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
 
     try {
       setIsProcessing(true);
-      await onFundWallet(amountToFund, selectedGateway, senderAccountName.trim());
-      setFundingSuccessMessage(
-        `Fund request of ${formatNaira(amountToFund)} submitted! Admin Nathaniel Chinwendu has been notified on Telegram to verify funds sent from "${senderAccountName.trim()}" and credit your wallet.`
+      const res = await onFundWallet(
+        amountToFund,
+        selectedGateway,
+        senderAccountName.trim() || undefined
       );
-      setSenderAccountName("");
-      setTimeout(() => setFundingSuccessMessage(null), 10000);
+
+      if (selectedGateway === "sociopay") {
+        if (res && res.reference) {
+          setSociopaySession({
+            reference: res.reference,
+            checkoutUrl: res.checkoutUrl,
+            amount: amountToFund,
+          });
+
+          // Open Sociopay checkout link in a new tab if available
+          if (res.checkoutUrl) {
+            window.open(res.checkoutUrl, "_blank", "noopener,noreferrer");
+          }
+
+          setFundingSuccessMessage(
+            `Sociopay session created! Click below to complete your payment of ${formatNaira(
+              amountToFund
+            )}.`
+          );
+        } else {
+          setFundingSuccessMessage(
+            `Sociopay payment request initiated for ${formatNaira(amountToFund)}.`
+          );
+        }
+      } else {
+        setFundingSuccessMessage(
+          `Fund request of ${formatNaira(
+            amountToFund
+          )} submitted! Admin Nathaniel Chinwendu has been notified on Telegram to verify funds sent from "${senderAccountName.trim()}" and credit your wallet.`
+        );
+        setSenderAccountName("");
+        setTimeout(() => setFundingSuccessMessage(null), 10000);
+      }
     } catch (err) {
       alert(err instanceof Error ? err.message : "Funding initiation failed");
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  const handleVerifySociopay = async () => {
+    if (!sociopaySession?.reference) return;
+
+    try {
+      setIsCheckingStatus(true);
+      setStatusFeedback(null);
+      const res = await verifyCheckoutPayment(sociopaySession.reference, "sociopay");
+
+      if (res.verified) {
+        setStatusFeedback("Payment verified successfully! Your wallet balance has been updated.");
+        setTimeout(() => {
+          window.location.reload();
+        }, 1500);
+      } else {
+        setStatusFeedback("Payment is still pending. If you just completed it, wait a few moments and try again.");
+      }
+    } catch (err) {
+      setStatusFeedback(err instanceof Error ? err.message : "Status verification failed");
+    } finally {
+      setIsCheckingStatus(false);
     }
   };
 
@@ -133,9 +213,103 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
         </div>
       )}
 
+      {/* Sociopay Active Payment Modal / Banner */}
+      {sociopaySession && (
+        <div
+          style={{
+            padding: "20px",
+            borderRadius: "12px",
+            background: "linear-gradient(135deg, rgba(0, 75, 239, 0.08) 0%, rgba(0, 210, 132, 0.08) 100%)",
+            border: "1px solid rgba(0, 75, 239, 0.25)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "14px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
+            <div>
+              <span style={{ fontSize: "0.75rem", textTransform: "uppercase", fontWeight: 700, color: "#004bef" }}>
+                Active Sociopay Session
+              </span>
+              <h4 style={{ margin: "2px 0 0 0", color: "#0b132b", fontSize: "1.1rem" }}>
+                Amount: {formatNaira(sociopaySession.amount)}
+              </h4>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "0.8rem", color: "#64748b" }}>Ref:</span>
+              <code style={{ background: "#ffffff", padding: "4px 8px", borderRadius: "4px", fontSize: "0.85rem", border: "1px solid #cbd5e1" }}>
+                {sociopaySession.reference}
+              </code>
+              <button
+                type="button"
+                className={styles.presetBtn}
+                style={{ padding: "4px 8px", fontSize: "0.75rem" }}
+                onClick={() => copyToClipboard(sociopaySession.reference, "soc_ref")}
+              >
+                {copiedKey === "soc_ref" ? <Check size={12} color="#059669" /> : <Copy size={12} />}
+                <span>{copiedKey === "soc_ref" ? "Copied" : "Copy"}</span>
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+            {sociopaySession.checkoutUrl && (
+              <a
+                href={sociopaySession.checkoutUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  padding: "10px 18px",
+                  background: "#004bef",
+                  color: "#ffffff",
+                  borderRadius: "9999px",
+                  fontWeight: 700,
+                  fontSize: "0.875rem",
+                  textDecoration: "none",
+                }}
+              >
+                <span>Open Sociopay Checkout</span>
+                <ExternalLink size={15} />
+              </a>
+            )}
+
+            <button
+              type="button"
+              onClick={handleVerifySociopay}
+              disabled={isCheckingStatus}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "10px 18px",
+                background: "#ffffff",
+                color: "#0b132b",
+                border: "1px solid #cbd5e1",
+                borderRadius: "9999px",
+                fontWeight: 600,
+                fontSize: "0.875rem",
+                cursor: "pointer",
+              }}
+            >
+              <RefreshCw size={14} className={isCheckingStatus ? styles.spinIcon : ""} />
+              <span>{isCheckingStatus ? "Checking Status..." : "Confirm & Verify Payment"}</span>
+            </button>
+          </div>
+
+          {statusFeedback && (
+            <div style={{ fontSize: "0.85rem", color: statusFeedback.includes("success") ? "#059669" : "#d97706", fontWeight: 600 }}>
+              {statusFeedback}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Funding Section Grid */}
       <div id="fundingSection" className={styles.fundingSection}>
-        {/* Main Funding Card: Linear 4-Step Flow */}
+        {/* Main Funding Card */}
         <div className={styles.fundingCard}>
           <h3 className={styles.fundingCardTitle}>
             <Wallet size={20} color="#004bef" />
@@ -184,104 +358,172 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
               </div>
             </div>
 
-            {/* Deposit Method Indicator */}
-            <div className={styles.gatewayPicker} style={{ gridTemplateColumns: "1fr" }}>
-              <div className={`${styles.gatewayCard} ${styles.gatewaySelected}`}>
-                <div className={styles.gatewayTitle}>
-                  <Building size={16} color="#7c3aed" />
-                  PalmPay Direct Bank Transfer
-                </div>
-                <div className={styles.gatewaySub}>
-                  Zero FX markup • Instant admin verification via Telegram &amp; Dashboard
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* STEP 2: Transfer to Receiving Account (Above the Fund Request Button) */}
-          <div className={styles.stepBlock}>
-            <div className={styles.stepHeader}>
-              <span className={styles.stepBadge}>2</span>
-              <h4 className={styles.stepTitle}>Transfer to Official Receiving Account</h4>
-            </div>
-
-            <div className={styles.transferAmountCallout}>
-              <span>Amount to Transfer:</span>
-              <strong>{formatNaira(amountToFund)}</strong>
-            </div>
-
-            <div className={styles.dedicatedAccountCard}>
-              <div className={styles.accountHeader}>
-                <span>Bank Name</span>
-                <strong style={{ color: "#0b132b", fontSize: "0.875rem" }}>PalmPay</strong>
-              </div>
-
-              <div className={styles.accountHeader}>
-                <span>Account Number</span>
-                <span style={{ color: "#059669", fontWeight: 700 }}>Verified Receiving</span>
-              </div>
-
-              <div className={styles.accNumberRow}>
-                <span className={styles.accNumber}>7061449557</span>
-                <button
-                  type="button"
-                  className={styles.presetBtn}
-                  style={{ padding: "6px 12px", fontSize: "0.75rem" }}
-                  onClick={() => copyToClipboard("7061449557", "acc_num")}
+            {/* Deposit Method Picker (Sociopay vs PalmPay) */}
+            <div style={{ marginTop: "8px" }}>
+              <label style={{ fontSize: "0.8rem", fontWeight: 700, color: "#0b132b", display: "block", marginBottom: "6px" }}>
+                Select Payment Channel:
+              </label>
+              <div className={styles.gatewayPicker}>
+                {/* Option A: Sociopay Automated Gateway */}
+                <div
+                  className={`${styles.gatewayCard} ${
+                    selectedGateway === "sociopay" ? styles.gatewaySelected : ""
+                  }`}
+                  onClick={() => setSelectedGateway("sociopay")}
                 >
-                  {copiedKey === "acc_num" ? (
-                    <Check size={14} color="#059669" />
-                  ) : (
-                    <Copy size={14} />
-                  )}
-                  <span>{copiedKey === "acc_num" ? "Copied!" : "Copy"}</span>
-                </button>
-              </div>
-
-              <div className={styles.accountHeader}>
-                <span>Account Name</span>
-                <strong style={{ color: "#0b132b", fontSize: "0.875rem" }}>
-                  Nathaniel Chinwendu
-                </strong>
-              </div>
-            </div>
-          </div>
-
-          {/* STEP 3: Demand Sender Account Name */}
-          <div className={styles.stepBlock}>
-            <div className={styles.stepHeader}>
-              <span className={styles.stepBadge}>3</span>
-              <h4 className={styles.stepTitle}>
-                Your Sender Account Name <span style={{ color: "#dc2626" }}>*</span>
-              </h4>
-            </div>
-
-            <p className={styles.stepSubtext}>
-              Enter the exact name on the PalmPay or bank account you sent funds from so we know who sent what.
-            </p>
-
-            <div className={styles.senderInputWrapper}>
-              <input
-                id="senderAccountNameInput"
-                type="text"
-                placeholder="e.g. Adeola Johnson or Emeka Okafor"
-                value={senderAccountName}
-                onChange={(e) => {
-                  setSenderAccountName(e.target.value);
-                  if (nameError) setNameError(null);
-                }}
-                className={nameError ? styles.inputError : ""}
-              />
-              {nameError && (
-                <div className={styles.errorMessage}>
-                  <AlertCircle size={14} />
-                  <span>{nameError}</span>
+                  <div className={styles.gatewayTitle}>
+                    <CreditCard size={16} color="#004bef" />
+                    Sociopay Gateway
+                    <span style={{ marginLeft: "auto", fontSize: "0.65rem", padding: "2px 6px", background: "#dcfce7", color: "#15803d", borderRadius: "9999px", fontWeight: 800 }}>
+                      Instant
+                    </span>
+                  </div>
+                  <div className={styles.gatewaySub}>
+                    Automated Card, USSD &amp; Bank Transfer • Auto-credits in seconds
+                  </div>
                 </div>
-              )}
+
+                {/* Option B: PalmPay Direct Bank Transfer */}
+                <div
+                  className={`${styles.gatewayCard} ${
+                    selectedGateway === "palmpay" ? styles.gatewaySelected : ""
+                  }`}
+                  onClick={() => setSelectedGateway("palmpay")}
+                >
+                  <div className={styles.gatewayTitle}>
+                    <Building size={16} color="#7c3aed" />
+                    PalmPay Direct
+                  </div>
+                  <div className={styles.gatewaySub}>
+                    Direct transfer to Nathaniel Chinwendu • Telegram bot approval
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
-          {/* STEP 4: The Fund Request Button (The LAST thing the user sees) */}
+          {/* PALMPAY SPECIFIC FLOW: Transfer Details & Sender Name */}
+          {selectedGateway === "palmpay" && (
+            <>
+              {/* STEP 2: Transfer to Receiving Account */}
+              <div className={styles.stepBlock}>
+                <div className={styles.stepHeader}>
+                  <span className={styles.stepBadge}>2</span>
+                  <h4 className={styles.stepTitle}>Transfer to Official Receiving Account</h4>
+                </div>
+
+                <div className={styles.transferAmountCallout}>
+                  <span>Amount to Transfer:</span>
+                  <strong>{formatNaira(amountToFund)}</strong>
+                </div>
+
+                <div className={styles.dedicatedAccountCard}>
+                  <div className={styles.accountHeader}>
+                    <span>Bank Name</span>
+                    <strong style={{ color: "#0b132b", fontSize: "0.875rem" }}>PalmPay</strong>
+                  </div>
+
+                  <div className={styles.accountHeader}>
+                    <span>Account Number</span>
+                    <span style={{ color: "#059669", fontWeight: 700 }}>Verified Receiving</span>
+                  </div>
+
+                  <div className={styles.accNumberRow}>
+                    <span className={styles.accNumber}>7061449557</span>
+                    <button
+                      type="button"
+                      className={styles.presetBtn}
+                      style={{ padding: "6px 12px", fontSize: "0.75rem" }}
+                      onClick={() => copyToClipboard("7061449557", "acc_num")}
+                    >
+                      {copiedKey === "acc_num" ? (
+                        <Check size={14} color="#059669" />
+                      ) : (
+                        <Copy size={14} />
+                      )}
+                      <span>{copiedKey === "acc_num" ? "Copied!" : "Copy"}</span>
+                    </button>
+                  </div>
+
+                  <div className={styles.accountHeader}>
+                    <span>Account Name</span>
+                    <strong style={{ color: "#0b132b", fontSize: "0.875rem" }}>
+                      Nathaniel Chinwendu
+                    </strong>
+                  </div>
+                </div>
+              </div>
+
+              {/* STEP 3: Demand Sender Account Name */}
+              <div className={styles.stepBlock}>
+                <div className={styles.stepHeader}>
+                  <span className={styles.stepBadge}>3</span>
+                  <h4 className={styles.stepTitle}>
+                    Your Sender Account Name <span style={{ color: "#dc2626" }}>*</span>
+                  </h4>
+                </div>
+
+                <p className={styles.stepSubtext}>
+                  Enter the exact name on the PalmPay or bank account you sent funds from so we know who sent what.
+                </p>
+
+                <div className={styles.senderInputWrapper}>
+                  <input
+                    id="senderAccountNameInput"
+                    type="text"
+                    placeholder="e.g. Adeola Johnson or Emeka Okafor"
+                    value={senderAccountName}
+                    onChange={(e) => {
+                      setSenderAccountName(e.target.value);
+                      if (nameError) setNameError(null);
+                    }}
+                    className={nameError ? styles.inputError : ""}
+                  />
+                  {nameError && (
+                    <div className={styles.errorMessage}>
+                      <AlertCircle size={14} />
+                      <span>{nameError}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* SOCIOPAY SPECIFIC FLOW: Instant Checkout Notice */}
+          {selectedGateway === "sociopay" && (
+            <div className={styles.stepBlock}>
+              <div className={styles.stepHeader}>
+                <span className={styles.stepBadge}>2</span>
+                <h4 className={styles.stepTitle}>Instant Checkout via Sociopay</h4>
+              </div>
+
+              <div
+                style={{
+                  padding: "14px 16px",
+                  borderRadius: "8px",
+                  background: "rgba(0, 75, 239, 0.05)",
+                  border: "1px solid rgba(0, 75, 239, 0.15)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px",
+                  fontSize: "0.825rem",
+                  color: "#1e3a8a",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: 700 }}>
+                  <Sparkles size={16} color="#004bef" />
+                  <span>No Manual Waiting Required</span>
+                </div>
+                <p style={{ margin: 0, color: "#475569", lineHeight: 1.5 }}>
+                  Clicking below will initiate your Sociopay payment session for{" "}
+                  <strong>{formatNaira(amountToFund)}</strong>. You can pay with your ATM card, USSD, or dynamic transfer, and your wallet credits automatically!
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* SUBMIT BUTTON */}
           <div className={styles.stepBlock}>
             <button
               type="button"
@@ -293,7 +535,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
               <Zap size={16} />
               <span>
                 {isProcessing
-                  ? "Submitting Fund Request..."
+                  ? "Connecting Gateway..."
+                  : selectedGateway === "sociopay"
+                  ? `Pay with Sociopay (${formatNaira(amountToFund)})`
                   : `I Have Paid • Submit Fund Request (${formatNaira(amountToFund)})`}
               </span>
             </button>
@@ -312,7 +556,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
             >
               <ShieldCheck size={14} color="#059669" />
               <span>
-                Admin Nathaniel Chinwendu is alerted instantly on Telegram to verify &amp; credit your wallet.
+                {selectedGateway === "sociopay"
+                  ? "Secured by Sociopay Multi-Rail Infrastructure & 256-bit encryption."
+                  : "Admin Nathaniel Chinwendu is alerted instantly on Telegram to verify & credit your wallet."}
               </span>
             </div>
           </div>
@@ -337,9 +583,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
             <li className={styles.guideItem}>
               <span className={styles.guideNum}>2</span>
               <div className={styles.guideText}>
-                <strong>Make Direct Transfer</strong>
+                <strong>Choose Sociopay or PalmPay</strong>
                 <span>
-                  Transfer the exact amount to <strong>PalmPay (7061449557 - Nathaniel Chinwendu)</strong>.
+                  Use <strong>Sociopay</strong> for instant auto-crediting or <strong>PalmPay</strong> for direct transfer.
                 </span>
               </div>
             </li>
@@ -347,9 +593,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
             <li className={styles.guideItem}>
               <span className={styles.guideNum}>3</span>
               <div className={styles.guideText}>
-                <strong>Provide Sender Account Name</strong>
+                <strong>Instant Credit / Telegram Match</strong>
                 <span>
-                  Input the account name you sent from so our automated ledger can match and credit you.
+                  Sociopay webhook updates your balance immediately. PalmPay requests are approved by Nathaniel on Telegram.
                 </span>
               </div>
             </li>
@@ -357,9 +603,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
             <li className={styles.guideItem}>
               <span className={styles.guideNum}>4</span>
               <div className={styles.guideText}>
-                <strong>Click Submit Fund Request</strong>
+                <strong>Start Buying Logs Safely</strong>
                 <span>
-                  Once submitted, the admin approves your transaction from the Command Center or Telegram bot.
+                  Once your wallet has funds, purchases unlock instantly into your vault with 24h escrow coverage.
                 </span>
               </div>
             </li>
@@ -401,7 +647,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
             }}
           >
             <Clock size={16} style={{ flexShrink: 0 }} />
-            <span>Average approval time is under 2 minutes during active market hours.</span>
+            <span>Average Sociopay confirmation time is under 15 seconds.</span>
           </div>
         </div>
       </div>

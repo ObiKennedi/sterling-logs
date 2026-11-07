@@ -24,7 +24,7 @@ const PLANS: PlanItem[] = [
     price: "₦22,500",
     period: "starting per log",
     features: [
-      "Instant PalmPay Transfer Checkout",
+      "Instant Sociopay & PalmPay Checkout",
       "Netscape Cookies (.JSON) Included",
       "ProtonMail OGE Access Credentials",
       "Delivery to Email in < 30 Seconds",
@@ -55,7 +55,7 @@ const PLANS: PlanItem[] = [
     features: [
       "Direct REST API Access & Webhooks",
       "Set Your Own Selling Prices & Profit",
-      "Direct Balance Top-Up via PalmPay",
+      "Direct Balance Top-Up via Sociopay & PalmPay",
       "Dedicated WhatsApp Account Manager",
       "White-Label Email Dispatch Available",
       "Unlimited Daily API Order Limits",

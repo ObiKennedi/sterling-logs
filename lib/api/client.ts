@@ -126,3 +126,21 @@ export async function fetchOrder(orderId: string): Promise<OrderResult | null> {
   const payload = (await res.json()) as ApiResponse<OrderResult>;
   return payload.data || null;
 }
+
+export async function verifyCheckoutPayment(
+  reference: string,
+  gateway?: PaymentGateway
+): Promise<{ verified: boolean; reference: string; message?: string }> {
+  const res = await fetch("/api/checkout/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reference, gateway }),
+  });
+
+  const payload = await res.json();
+  if (!res.ok || !payload.success) {
+    throw new Error(payload.error || "Payment verification failed");
+  }
+
+  return payload;
+}

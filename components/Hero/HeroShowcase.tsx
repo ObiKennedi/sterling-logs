@@ -19,6 +19,7 @@ import {
   Globe,
   PhoneCall,
   Terminal,
+  ExternalLink,
 } from "lucide-react";
 import {
   FaInstagram,
@@ -34,7 +35,12 @@ import {
   OrderResult,
   PaymentGateway,
 } from "@/types/inventory";
-import { fetchInventoryWithMeta, submitOrder, initiateCheckout } from "@/lib/api/client";
+import {
+  fetchInventoryWithMeta,
+  submitOrder,
+  initiateCheckout,
+  verifyCheckoutPayment,
+} from "@/lib/api/client";
 import { formatNaira } from "@/lib/utils/format";
 import { PaymentInitiationResult } from "@/lib/services/payment";
 import styles from "./HeroShowcase.module.scss";
@@ -317,7 +323,7 @@ export const HeroShowcase: React.FC = () => {
   );
 
   // Checkout flow state
-  const [selectedGateway, setSelectedGateway] = useState<PaymentGateway>("palmpay");
+  const [selectedGateway, setSelectedGateway] = useState<PaymentGateway>("sociopay");
   const [customerEmail, setCustomerEmail] = useState<string>("");
   const [customerTelegram, setCustomerTelegram] = useState<string>("");
   const [emailError, setEmailError] = useState<string>("");
@@ -867,19 +873,37 @@ export const HeroShowcase: React.FC = () => {
                     <label className={styles.inputLabel} style={{ marginBottom: "6px" }}>
                       Payment Method:
                     </label>
-                    <div className={styles.gatewaySelector} style={{ gridTemplateColumns: "1fr" }}>
+                    <div className={styles.gatewaySelector} style={{ gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                      {/* Sociopay Automated */}
+                      <div
+                        className={`${styles.gatewayOption} ${
+                          selectedGateway === "sociopay" ? styles.gatewayOptionActive : ""
+                        }`}
+                        onClick={() => setSelectedGateway("sociopay")}
+                      >
+                        <div className={styles.gatewayHeader}>
+                          <span className={styles.gatewayBadgeSociopay}>SOCIOPAY</span>
+                          <span>Sociopay Checkout</span>
+                          <span className={styles.recommendedBadge}>Instant</span>
+                        </div>
+                        <span className={styles.gatewaySub}>
+                          Automated Card, USSD &amp; Instant Bank Transfer
+                        </span>
+                      </div>
+
                       {/* PalmPay Direct */}
                       <div
-                        className={`${styles.gatewayOption} ${styles.gatewayOptionActive}`}
+                        className={`${styles.gatewayOption} ${
+                          selectedGateway === "palmpay" ? styles.gatewayOptionActive : ""
+                        }`}
                         onClick={() => setSelectedGateway("palmpay")}
                       >
                         <div className={styles.gatewayHeader}>
                           <span className={styles.gatewayBadgePalmPay}>PALMPAY</span>
-                          <span>PalmPay Direct Transfer</span>
-                          <span className={styles.recommendedBadge}>Instant</span>
+                          <span>PalmPay Direct</span>
                         </div>
                         <span className={styles.gatewaySub}>
-                          Direct bank transfer to Nathaniel Chinwendu (7061449557) &amp; Telegram alert
+                          Direct transfer to Nathaniel Chinwendu (7061449557)
                         </span>
                       </div>
                     </div>
@@ -887,51 +911,53 @@ export const HeroShowcase: React.FC = () => {
                 </>
               )}
 
-              {/* STEP 2: PAYMENT INSTRUCTIONS (PALMPAY DIRECT) */}
+              {/* STEP 2: PAYMENT INSTRUCTIONS */}
               {checkoutStep === "payment" && paymentDetails && (
                 <>
                   <div className={styles.paymentDetailsCard}>
                     <div className={styles.accountDetailRow}>
-                      <span className={styles.specLabel}>Bank / Channel:</span>
+                      <span className={styles.specLabel}>Payment Gateway:</span>
                       <strong style={{ color: "var(--text-heading)" }}>
-                        {paymentDetails.accountDetails?.bankName}
+                        {selectedGateway === "sociopay" ? "Sociopay Multi-Rail Checkout" : paymentDetails.accountDetails?.bankName || "PalmPay"}
                       </strong>
                     </div>
 
-                    <div className={styles.accountDetailRow}>
-                      <span className={styles.specLabel}>Account Number:</span>
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        <span className={styles.accountNumberDisplay}>
-                          {paymentDetails.accountDetails?.accountNumber}
-                        </span>
-                        <button
-                          type="button"
-                          className={styles.copyIconButton}
-                          onClick={() =>
-                            copyToClipboard(
-                              paymentDetails.accountDetails?.accountNumber || "",
-                              "acc_num"
-                            )
-                          }
-                        >
-                          {copiedKey === "acc_num" ? (
-                            <Check size={12} color="#059669" />
-                          ) : (
-                            <Copy size={12} />
-                          )}
-                          {copiedKey === "acc_num" ? "Copied" : "Copy"}
-                        </button>
-                      </div>
-                    </div>
+                    {paymentDetails.accountDetails && (
+                      <>
+                        <div className={styles.accountDetailRow}>
+                          <span className={styles.specLabel}>Account Number:</span>
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                            <span className={styles.accountNumberDisplay}>
+                              {paymentDetails.accountDetails.accountNumber}
+                            </span>
+                            <button
+                              type="button"
+                              className={styles.copyIconButton}
+                              onClick={() =>
+                                copyToClipboard(
+                                  paymentDetails.accountDetails?.accountNumber || "",
+                                  "acc_num"
+                                )
+                              }
+                            >
+                              {copiedKey === "acc_num" ? (
+                                <Check size={12} color="#059669" />
+                              ) : (
+                                <Copy size={12} />
+                              )}
+                              {copiedKey === "acc_num" ? "Copied" : "Copy"}
+                            </button>
+                          </div>
+                        </div>
 
-                    <div className={styles.accountDetailRow}>
-                      <span className={styles.specLabel}>Account Name:</span>
-                      <span style={{ fontSize: "0.8125rem", fontWeight: 600 }}>
-                        {paymentDetails.accountDetails?.accountName}
-                      </span>
-                    </div>
-
-
+                        <div className={styles.accountDetailRow}>
+                          <span className={styles.specLabel}>Account Name:</span>
+                          <span style={{ fontSize: "0.8125rem", fontWeight: 600 }}>
+                            {paymentDetails.accountDetails.accountName}
+                          </span>
+                        </div>
+                      </>
+                    )}
 
                     <div className={styles.accountDetailRow}>
                       <span className={styles.specLabel}>Payment Reference:</span>
@@ -962,47 +988,90 @@ export const HeroShowcase: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Demanded Client Verification Input */}
-                  <div className={styles.inputGroup} style={{ marginTop: "12px", marginBottom: "8px" }}>
-                    <label className={styles.inputLabel} htmlFor="senderNoteInput">
-                      <span>Your Sender Account Name (Required) *</span>
-                      <span className={styles.inputHelp}>Used by admin to verify your transfer</span>
-                    </label>
-                    <input
-                      id="senderNoteInput"
-                      type="text"
-                      className={styles.textInput}
-                      placeholder="e.g. Adeola Johnson or Emeka Okafor"
-                      value={senderNote}
-                      onChange={(e) => setSenderNote(e.target.value)}
-                    />
-                  </div>
+                  {/* SOCIOPAY: Direct Checkout Link Action */}
+                  {selectedGateway === "sociopay" && paymentDetails.checkoutUrl && (
+                    <div style={{ marginTop: "12px" }}>
+                      <a
+                        href={paymentDetails.checkoutUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          gap: "8px",
+                          width: "100%",
+                          padding: "12px",
+                          background: "#004bef",
+                          color: "#ffffff",
+                          borderRadius: "8px",
+                          fontWeight: 700,
+                          fontSize: "0.9rem",
+                          textDecoration: "none",
+                          boxShadow: "0 4px 12px rgba(0, 75, 239, 0.25)",
+                        }}
+                      >
+                        <span>Open Sociopay Checkout Window</span>
+                        <ExternalLink size={16} />
+                      </a>
+                    </div>
+                  )}
 
-                  {/* Telegram Sync Assurance Banner */}
+                  {/* PALMPAY SPECIFIC: Sender Account Name */}
+                  {selectedGateway === "palmpay" && (
+                    <div className={styles.inputGroup} style={{ marginTop: "12px", marginBottom: "8px" }}>
+                      <label className={styles.inputLabel} htmlFor="senderNoteInput">
+                        <span>Your Sender Account Name (Required) *</span>
+                        <span className={styles.inputHelp}>Used by admin to verify your transfer</span>
+                      </label>
+                      <input
+                        id="senderNoteInput"
+                        type="text"
+                        className={styles.textInput}
+                        placeholder="e.g. Adeola Johnson or Emeka Okafor"
+                        value={senderNote}
+                        onChange={(e) => setSenderNote(e.target.value)}
+                      />
+                    </div>
+                  )}
+
+                  {/* Gateways Assurance Banner */}
                   <div
                     style={{
                       padding: "10px 14px",
                       borderRadius: "8px",
-                      background: "rgba(124, 58, 237, 0.08)",
-                      border: "1px solid rgba(124, 58, 237, 0.22)",
+                      background: selectedGateway === "sociopay" ? "rgba(0, 75, 239, 0.08)" : "rgba(124, 58, 237, 0.08)",
+                      border: `1px solid ${selectedGateway === "sociopay" ? "rgba(0, 75, 239, 0.22)" : "rgba(124, 58, 237, 0.22)"}`,
                       fontSize: "0.78rem",
-                      color: "#6d28d9",
+                      color: selectedGateway === "sociopay" ? "#004bef" : "#6d28d9",
                       marginTop: "10px",
                       display: "flex",
                       alignItems: "center",
                       gap: "10px",
                     }}
                   >
-                    <FaTelegram size={18} color="#7c3aed" style={{ flexShrink: 0 }} />
+                    {selectedGateway === "sociopay" ? (
+                      <CreditCard size={18} color="#004bef" style={{ flexShrink: 0 }} />
+                    ) : (
+                      <FaTelegram size={18} color="#7c3aed" style={{ flexShrink: 0 }} />
+                    )}
                     <span>
-                      <strong>Instant Telegram Notification:</strong> Transfer to the account above and click <strong>&quot;I Have Paid&quot;</strong>. The administrator receives an immediate alert on Telegram to verify and release your order.
+                      {selectedGateway === "sociopay" ? (
+                        <>
+                          <strong>Instant Sociopay Webhook:</strong> Pay securely via card, transfer, or USSD. Your delivery credentials release automatically upon payment completion.
+                        </>
+                      ) : (
+                        <>
+                          <strong>Instant Telegram Notification:</strong> Transfer to the account above and click <strong>&quot;I Have Paid&quot;</strong>. The administrator receives an immediate alert on Telegram to verify and release your order.
+                        </>
+                      )}
                     </span>
                   </div>
 
                   <div className={styles.orderSuccessNotice}>
                     <Mail size={16} />
                     <span>
-                      Delivery Email: <strong>{customerEmail}</strong>. Bundle will be automatically dispatched the second your transfer lands.
+                      Delivery Email: <strong>{customerEmail}</strong>. Bundle will be automatically dispatched the second your payment lands.
                     </span>
                   </div>
                 </>
@@ -1145,7 +1214,11 @@ export const HeroShowcase: React.FC = () => {
                     >
                       <Lock size={14} />
                       <span>
-                        {isProcessing ? "Alerting Admin..." : "I Have Paid (Alert Admin on Telegram)"}
+                        {isProcessing
+                          ? "Processing..."
+                          : selectedGateway === "sociopay"
+                          ? "Verify & Complete Order"
+                          : "I Have Paid (Alert Admin on Telegram)"}
                       </span>
                     </button>
                   </>

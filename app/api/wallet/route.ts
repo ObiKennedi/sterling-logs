@@ -4,18 +4,22 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sendWalletFundingAlertToAdmin } from "@/lib/services/telegram";
 import { formatNaira } from "@/lib/utils/format";
+import { initiateSociopayPayment } from "@/lib/services/sociopay";
 
 export const dynamic = "force-dynamic";
 
 /**
  * POST /api/wallet
- * Initiates a wallet deposit request, persists pending transaction,
- * and alerts Nathaniel on Telegram with interactive 1-click credit buttons.
+ * Initiates a wallet deposit request.
+ * Supports:
+ * 1. Sociopay: Instant automated card/transfer checkout with webhook auto-credit.
+ * 2. PalmPay: Direct bank transfer to Nathaniel Chinwendu with Telegram approval.
  */
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { amount, gateway = "palmpay", senderName, senderBank } = body;
+    const { amount, gateway = "sociopay", senderName, senderBank } = body;
+    const isSocioPay = String(gateway).toLowerCase() === "sociopay";
 
     const numericAmount = Number(amount);
     if (!numericAmount || numericAmount <= 0) {
@@ -26,7 +30,7 @@ export async function POST(request: NextRequest) {
     }
 
     const cleanSenderName = typeof senderName === "string" ? senderName.trim() : "";
-    if (!cleanSenderName) {
+    if (!isSocioPay && !cleanSenderName) {
       return NextResponse.json(
         { success: false, error: "Sender account name is required so we know who sent what." },
         { status: 400 }
@@ -68,13 +72,60 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // 1. SOCIOPAY AUTOMATED CHECKOUT
+    if (isSocioPay) {
+      const txRef = `SOC-WAL-${Date.now().toString().slice(-6)}`;
+
+      // Save pending wallet transaction
+      const transaction = await prisma.walletTransaction.create({
+        data: {
+          userId,
+          type: "FUNDING",
+          amount: numericAmount,
+          currency: "₦",
+          status: "PENDING",
+          reference: txRef,
+          gateway: "sociopay",
+          description: `Sociopay automated deposit of ${formatNaira(numericAmount)} for ${userEmail}`,
+        },
+      });
+
+      // Initiate Sociopay payment session
+      const socioRes = await initiateSociopayPayment({
+        amount: numericAmount,
+        email: userEmail,
+        reference: txRef,
+        productTitle: `Naira Wallet Deposit (${formatNaira(numericAmount)})`,
+        metadata: {
+          userId,
+          transactionId: transaction.id,
+          type: "WALLET_FUNDING",
+        },
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: "Sociopay payment session initiated. Proceed to checkout to complete top-up.",
+        data: {
+          reference: txRef,
+          amount: numericAmount,
+          status: "PENDING",
+          gateway: "sociopay",
+          checkoutUrl: socioRes.checkoutUrl,
+          accountDetails: socioRes.accountDetails,
+          instructions: socioRes.instructions,
+        },
+      });
+    }
+
+    // 2. PALMPAY DIRECT TRANSFER
     const txRef = `TX-WAL-${Date.now().toString().slice(-6)}`;
     const officialBank = process.env.OFFICIAL_BANK_NAME || "PalmPay";
     const officialAccountNum = process.env.OFFICIAL_ACCOUNT_NUMBER || "7061449557";
     const officialAccountName = process.env.OFFICIAL_ACCOUNT_NAME || "Nathaniel Chinwendu";
 
     // Create pending wallet transaction with sender name recorded in description
-    const transaction = await prisma.walletTransaction.create({
+    await prisma.walletTransaction.create({
       data: {
         userId,
         type: "FUNDING",
@@ -82,7 +133,7 @@ export async function POST(request: NextRequest) {
         currency: "₦",
         status: "PENDING",
         reference: txRef,
-        gateway: String(gateway).toLowerCase(),
+        gateway: "palmpay",
         description: `PalmPay transfer of ${formatNaira(numericAmount)} from "${cleanSenderName}" to ${officialBank} (${officialAccountNum})`,
       },
     });
@@ -107,6 +158,7 @@ export async function POST(request: NextRequest) {
         reference: txRef,
         amount: numericAmount,
         status: "PENDING",
+        gateway: "palmpay",
         accountDetails: {
           bankName: officialBank,
           accountNumber: officialAccountNum,

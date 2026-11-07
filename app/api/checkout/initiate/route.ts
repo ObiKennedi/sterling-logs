@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
       amount: Number(amount),
       email: String(email),
       orderId: String(orderId || `STL-${Date.now().toString().slice(-6)}`),
-      gateway: (gateway as PaymentGateway) || "palmpay",
+      gateway: (gateway as PaymentGateway) || "sociopay",
       productTitle: String(productTitle || "Verified Log"),
     });
 

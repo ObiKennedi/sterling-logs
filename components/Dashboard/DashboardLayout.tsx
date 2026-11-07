@@ -76,7 +76,11 @@ export const DashboardLayout: React.FC = () => {
     }
   };
 
-  const handleFundWallet = async (amount: number, gateway: "palmpay", senderName?: string) => {
+  const handleFundWallet = async (
+    amount: number,
+    gateway: "palmpay" | "sociopay" = "sociopay",
+    senderName?: string
+  ) => {
     try {
       const res = await fetch("/api/wallet", {
         method: "POST",
@@ -87,6 +91,7 @@ export const DashboardLayout: React.FC = () => {
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to submit deposit request");
       }
+      return data.data;
     } catch (err) {
       console.warn("Wallet deposit sync warning:", err);
       throw err;
