@@ -63,15 +63,14 @@ export async function initiatePayment(
         isLive: true,
       };
     } catch (err) {
-      console.warn("[Payment Gateway] Sociopay initiation error, falling back:", err);
+      console.warn("[Payment Gateway] Sociopay initiation error:", err);
       return {
         gateway: "sociopay",
         reference,
         amount,
         currency: "₦",
         formattedAmount: formatNaira(amount),
-        checkoutUrl: `https://checkout.dsociopay.com/pay/${encodeURIComponent(reference)}`,
-        instructions: `Complete payment of ${formatNaira(amount)} via Sociopay checkout (Ref: ${reference}).`,
+        instructions: `Transfer exactly ${formatNaira(amount)} via Sociopay (Reference: ${reference}).`,
         isLive: true,
       };
     }

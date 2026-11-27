@@ -38,6 +38,7 @@ export async function POST(request: NextRequest) {
 
     const reference =
       data.reference ||
+      data.transaction_id ||
       data.tx_ref ||
       data.txRef ||
       data.transaction_reference ||
