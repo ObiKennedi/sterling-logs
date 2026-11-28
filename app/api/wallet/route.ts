@@ -91,10 +91,12 @@ export async function POST(request: NextRequest) {
       });
 
       // Initiate Sociopay payment session
+      const origin = request.nextUrl.origin;
       const socioRes = await initiateSociopayPayment({
         amount: numericAmount,
         email: userEmail,
         reference: txRef,
+        callbackUrl: `${origin}/dashboard`,
         productTitle: `Naira Wallet Deposit (${formatNaira(numericAmount)})`,
         metadata: {
           userId,

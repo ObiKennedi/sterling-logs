@@ -58,6 +58,46 @@ export interface SociopayVerificationResponse {
 }
 
 /**
+ * Ensures the redirect-link sent to Sociopay is a public HTTPS URL.
+ * Sociopay embeds redirect-link as Paga's `charge_url` query param, and
+ * checkout.paga.com rejects `http://` or `localhost` URLs with 403 Forbidden (nginx).
+ */
+function resolveSafeRedirectLink(callbackUrl?: string): string {
+  const candidates = [
+    callbackUrl,
+    process.env.NEXT_PUBLIC_APP_URL
+      ? `${process.env.NEXT_PUBLIC_APP_URL.replace(/\/+$/, "")}/dashboard`
+      : undefined,
+    process.env.BETTER_AUTH_URL
+      ? `${process.env.BETTER_AUTH_URL.replace(/\/+$/, "")}/dashboard`
+      : undefined,
+    process.env.VERCEL_URL
+      ? `https://${process.env.VERCEL_URL.replace(/^https?:\/\//, "").replace(/\/+$/, "")}/dashboard`
+      : undefined,
+  ];
+
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      const parsed = new URL(candidate);
+      const isLocal =
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "::1" ||
+        parsed.hostname.endsWith(".local");
+      if (parsed.protocol === "https:" && !isLocal) {
+        return parsed.toString();
+      }
+    } catch {
+      // Ignore malformed URL candidates
+    }
+  }
+
+  // Fallback to Sociopay's documented default so checkout.paga.com never returns 403
+  return "https://dsociopay.com";
+}
+
+/**
  * Initiates a real-time Sociopay checkout session via the official /api/create/link/ endpoint.
  * Returns a live Paga multi-rail payment link supporting Card, Bank Transfer, USSD, and Agent payment.
  */
@@ -67,11 +107,7 @@ export async function initiateSociopayPayment(
   const { amount, email, reference, callbackUrl } = params;
   const config = getSociopayConfig();
 
-  const redirectLink =
-    callbackUrl ||
-    (process.env.NEXT_PUBLIC_APP_URL
-      ? `${process.env.NEXT_PUBLIC_APP_URL}/dashboard`
-      : "http://localhost:3000/dashboard");
+  const redirectLink = resolveSafeRedirectLink(callbackUrl);
 
   const endpoint = `${config.baseUrl.replace(/\/+$/, "")}/api/create/link/`;
 

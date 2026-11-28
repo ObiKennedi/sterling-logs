@@ -16,12 +16,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const origin = request.nextUrl.origin;
     const paymentResult = await initiatePayment({
       amount: Number(amount),
       email: String(email),
       orderId: String(orderId || `STL-${Date.now().toString().slice(-6)}`),
       gateway: (gateway as PaymentGateway) || "sociopay",
       productTitle: String(productTitle || "Verified Log"),
+      callbackUrl: `${origin}/dashboard`,
     });
 
     return NextResponse.json(
