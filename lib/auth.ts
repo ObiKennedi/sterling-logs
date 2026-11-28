@@ -18,7 +18,15 @@ export const auth = betterAuth({
   secret:
     process.env.BETTER_AUTH_SECRET ||
     "sterling-logs-secret-encryption-key-min-32-chars-long",
-  baseURL: process.env.BETTER_AUTH_URL || "http://localhost:3000",
+  baseURL:
+    process.env.BETTER_AUTH_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    "https://sterlinglogs.com",
+  trustedOrigins: [
+    "https://sterlinglogs.com",
+    "https://www.sterlinglogs.com",
+    "http://localhost:3000",
+  ],
   emailAndPassword: {
     enabled: true,
     requireEmailVerification: false,

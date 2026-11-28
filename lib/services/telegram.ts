@@ -14,9 +14,9 @@ export function getTelegramConfig(): TelegramConfig {
     adminChatId: process.env.TELEGRAM_ADMIN_CHAT_ID || "5744607990",
     botUsername: process.env.TELEGRAM_BOT_USERNAME || "SterlingLogsMarketBot",
     appUrl:
-      process.env.BETTER_AUTH_URL ||
       process.env.NEXT_PUBLIC_APP_URL ||
-      "http://localhost:3000",
+      process.env.BETTER_AUTH_URL ||
+      "https://sterlinglogs.com",
   };
 }
 

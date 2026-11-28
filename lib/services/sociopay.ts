@@ -93,8 +93,8 @@ function resolveSafeRedirectLink(callbackUrl?: string): string {
     }
   }
 
-  // Fallback to Sociopay's documented default so checkout.paga.com never returns 403
-  return "https://dsociopay.com";
+  // Fallback to live production domain so checkout.paga.com never returns 403
+  return "https://sterlinglogs.com/dashboard";
 }
 
 /**
