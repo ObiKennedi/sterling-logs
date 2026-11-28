@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   LogOut,
   LayoutDashboard,
@@ -38,26 +38,43 @@ export const DashboardLayout: React.FC = () => {
   const [profile, setProfile] = useState<UserProfile>(DEFAULT_PROFILE);
   const [orders, setOrders] = useState<OrderResult[]>([]);
 
-  useEffect(() => {
-    async function loadUserData() {
-      try {
-        const [ordersRes, profileRes] = await Promise.all([
-          fetch("/api/orders").then((r) => r.json()).catch(() => null),
-          fetch("/api/profile").then((r) => r.json()).catch(() => null),
-        ]);
+  const loadUserData = useCallback(async () => {
+    try {
+      const [ordersRes, profileRes] = await Promise.all([
+        fetch("/api/orders", { cache: "no-store" }).then((r) => r.json()).catch(() => null),
+        fetch("/api/profile", { cache: "no-store" }).then((r) => r.json()).catch(() => null),
+      ]);
 
-        if (ordersRes?.data && Array.isArray(ordersRes.data)) {
-          setOrders(ordersRes.data);
-        }
-        if (profileRes?.data) {
-          setProfile(profileRes.data);
-        }
-      } catch (err) {
-        console.warn("Error loading dashboard state:", err);
+      if (ordersRes?.data && Array.isArray(ordersRes.data)) {
+        setOrders(ordersRes.data);
       }
+      if (profileRes?.data) {
+        setProfile(profileRes.data);
+      }
+    } catch (err) {
+      console.warn("Error loading dashboard state:", err);
     }
-    loadUserData();
   }, []);
+
+  // Load on mount and whenever user switches dashboard tabs
+  useEffect(() => {
+    loadUserData();
+  }, [loadUserData, activeTab]);
+
+  // Auto-refresh balance & orders when returning from an external checkout tab (e.g. Sociopay)
+  useEffect(() => {
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        loadUserData();
+      }
+    };
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    return () => {
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+    };
+  }, [loadUserData]);
 
   const handleReleaseEscrow = (orderId: string) => {
     if (confirm(`Confirm account is working? Funds for #${orderId} will be released from escrow.`)) {
@@ -191,6 +208,7 @@ export const DashboardLayout: React.FC = () => {
           <WalletTab
             balance={profile.balance}
             onFundWallet={handleFundWallet}
+            onRefreshBalance={loadUserData}
           />
         )}
 

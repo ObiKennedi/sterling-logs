@@ -43,7 +43,10 @@ export async function GET() {
           timestamp: new Date().toISOString(),
         };
 
-        return NextResponse.json(responsePayload, { status: 200 });
+        return NextResponse.json(responsePayload, {
+          status: 200,
+          headers: { "Cache-Control": "no-store, max-age=0" },
+        });
       }
     }
 

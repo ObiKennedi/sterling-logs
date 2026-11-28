@@ -8,6 +8,8 @@ import { initiateSociopayPayment } from "@/lib/services/sociopay";
 
 export const dynamic = "force-dynamic";
 
+const MIN_DEPOSIT_AMOUNT = 1000;
+
 /**
  * POST /api/wallet
  * Initiates a wallet deposit request.
@@ -22,9 +24,12 @@ export async function POST(request: NextRequest) {
     const isSocioPay = String(gateway).toLowerCase() === "sociopay";
 
     const numericAmount = Number(amount);
-    if (!numericAmount || numericAmount <= 0) {
+    if (!Number.isFinite(numericAmount) || numericAmount < MIN_DEPOSIT_AMOUNT) {
       return NextResponse.json(
-        { success: false, error: "Valid numeric deposit amount is required." },
+        {
+          success: false,
+          error: `Minimum wallet deposit is ${formatNaira(MIN_DEPOSIT_AMOUNT)}.`,
+        },
         { status: 400 }
       );
     }
@@ -37,44 +42,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Determine current user
-    let userId: string | null = null;
-    let userEmail: string = "user@sterlinglogs.com";
-
+    // Require an authenticated user so deposits are never credited to a fallback guest account
+    let session = null;
     try {
-      const session = await auth.api.getSession({
+      session = await auth.api.getSession({
         headers: await headers(),
       });
-      if (session?.user) {
-        userId = session.user.id;
-        userEmail = session.user.email || userEmail;
-      }
     } catch {
       // Unauthenticated caller
     }
 
-    // If no session, find or create guest user
-    if (!userId) {
-      const existingUser = await prisma.user.findFirst({
-        where: { email: userEmail },
-      });
-      if (existingUser) {
-        userId = existingUser.id;
-      } else {
-        const newUser = await prisma.user.create({
-          data: {
-            email: userEmail,
-            name: cleanSenderName || "Sterling Customer",
-            balance: 0,
-          },
-        });
-        userId = newUser.id;
-      }
+    if (!session?.user?.id || !session.user.email) {
+      return NextResponse.json(
+        { success: false, error: "Please log in to fund your wallet." },
+        { status: 401 }
+      );
     }
+
+    const userId = session.user.id;
+    const userEmail = session.user.email.trim().toLowerCase();
 
     // 1. SOCIOPAY AUTOMATED CHECKOUT
     if (isSocioPay) {
-      const txRef = `SOC-WAL-${Date.now().toString().slice(-6)}`;
+      const txRef = `SOC-WAL-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
       // Save pending wallet transaction
       const transaction = await prisma.walletTransaction.create({
@@ -105,6 +95,20 @@ export async function POST(request: NextRequest) {
         },
       });
 
+      if (!socioRes.success || (!socioRes.checkoutUrl && !socioRes.accountDetails)) {
+        await prisma.walletTransaction.update({
+          where: { id: transaction.id },
+          data: { status: "FAILED" },
+        });
+        return NextResponse.json(
+          {
+            success: false,
+            error: socioRes.instructions || "Unable to initialize Sociopay checkout right now.",
+          },
+          { status: 502 }
+        );
+      }
+
       // Persist Sociopay's generated transaction ID so the webhook can match directly
       if (socioRes.transactionId && socioRes.transactionId !== txRef) {
         await prisma.walletTransaction.update({
@@ -131,7 +135,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. PALMPAY DIRECT TRANSFER
-    const txRef = `TX-WAL-${Date.now().toString().slice(-6)}`;
+    const txRef = `TX-WAL-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     const officialBank = process.env.OFFICIAL_BANK_NAME || "PalmPay";
     const officialAccountNum = process.env.OFFICIAL_ACCOUNT_NUMBER || "7061449557";
     const officialAccountName = process.env.OFFICIAL_ACCOUNT_NAME || "Nathaniel Chinwendu";

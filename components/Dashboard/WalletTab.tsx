@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Wallet,
   ArrowUpRight,
@@ -38,15 +38,22 @@ interface WalletTabProps {
     };
     instructions?: string;
   } | void>;
+  onRefreshBalance?: () => Promise<void> | void;
 }
 
-const PRESET_AMOUNTS = [5000, 10000, 25000, 50000, 100000, 250000];
+const MIN_DEPOSIT_AMOUNT = 1000;
+const PRESET_AMOUNTS = [1000, 5000, 10000, 25000, 50000, 100000];
 
-export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) => {
-  const [selectedAmount, setSelectedAmount] = useState<number>(25000);
-  const [customAmount, setCustomAmount] = useState<string>("25000");
+export const WalletTab: React.FC<WalletTabProps> = ({
+  balance,
+  onFundWallet,
+  onRefreshBalance,
+}) => {
+  const [selectedAmount, setSelectedAmount] = useState<number>(1000);
+  const [customAmount, setCustomAmount] = useState<string>("1000");
   const [senderAccountName, setSenderAccountName] = useState<string>("");
   const [nameError, setNameError] = useState<string | null>(null);
+  const [amountError, setAmountError] = useState<string | null>(null);
   const [selectedGateway, setSelectedGateway] = useState<"sociopay" | "palmpay">("sociopay");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
@@ -56,6 +63,11 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
   const [sociopaySession, setSociopaySession] = useState<{
     reference: string;
     checkoutUrl?: string;
+    accountDetails?: {
+      bankName: string;
+      accountNumber: string;
+      accountName: string;
+    };
     amount: number;
   } | null>(null);
   const [isCheckingStatus, setIsCheckingStatus] = useState<boolean>(false);
@@ -64,12 +76,19 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
   const handlePresetClick = (amount: number) => {
     setSelectedAmount(amount);
     setCustomAmount(String(amount));
+    setAmountError(null);
   };
 
   const handleCustomChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.replace(/[^0-9]/g, "");
     setCustomAmount(val);
-    setSelectedAmount(Number(val) || 0);
+    const num = Number(val) || 0;
+    setSelectedAmount(num);
+    if (val && num < MIN_DEPOSIT_AMOUNT) {
+      setAmountError(`Minimum deposit amount is ${formatNaira(MIN_DEPOSIT_AMOUNT)}.`);
+    } else {
+      setAmountError(null);
+    }
   };
 
   const copyToClipboard = (text: string, key: string) => {
@@ -80,10 +99,13 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
 
   const handleInitiateFunding = async () => {
     const amountToFund = Number(customAmount);
-    if (!amountToFund || amountToFund < 1000) {
-      alert("Minimum wallet funding amount is ₦1,000");
+    if (!amountToFund || amountToFund < MIN_DEPOSIT_AMOUNT) {
+      setAmountError(`Minimum wallet funding amount is ${formatNaira(MIN_DEPOSIT_AMOUNT)}.`);
+      const inputEl = document.getElementById("customAmount");
+      inputEl?.focus();
       return;
     }
+    setAmountError(null);
 
     if (selectedGateway === "palmpay" && !senderAccountName.trim()) {
       setNameError("Please enter your account name so we know who sent what.");
@@ -106,18 +128,20 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
           setSociopaySession({
             reference: res.reference,
             checkoutUrl: res.checkoutUrl,
+            accountDetails: res.accountDetails,
             amount: amountToFund,
           });
+          setStatusFeedback(null);
 
           // Open Sociopay checkout link in a new tab if available
           if (res.checkoutUrl) {
-            window.open(res.checkoutUrl, "_blank", "noopener,noreferrer");
+            window.open(res.checkoutUrl, "_blank", "noopener");
           }
 
           setFundingSuccessMessage(
-            `Sociopay session created! Click below to complete your payment of ${formatNaira(
+            `Sociopay session created! Complete your payment of ${formatNaira(
               amountToFund
-            )}.`
+            )} — your balance will update automatically once confirmed.`
           );
         } else {
           setFundingSuccessMessage(
@@ -140,30 +164,68 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
     }
   };
 
-  const handleVerifySociopay = async () => {
-    if (!sociopaySession?.reference) return;
+  const checkSociopayStatus = useCallback(
+    async (silent = false) => {
+      if (!sociopaySession?.reference) return false;
 
-    try {
-      setIsCheckingStatus(true);
-      setStatusFeedback(null);
-      const res = await verifyCheckoutPayment(sociopaySession.reference, "sociopay");
+      try {
+        if (!silent) {
+          setIsCheckingStatus(true);
+          setStatusFeedback(null);
+        }
+        const res = await verifyCheckoutPayment(sociopaySession.reference, "sociopay");
 
-      if (res.verified) {
-        setStatusFeedback("Payment verified successfully! Your wallet balance has been updated.");
-        setTimeout(() => {
-          window.location.reload();
-        }, 1500);
-      } else {
-        setStatusFeedback("Payment is still pending. If you just completed it, wait a few moments and try again.");
+        if (res.verified) {
+          setStatusFeedback("Payment verified successfully! Your wallet balance has been updated.");
+          setFundingSuccessMessage(
+            `Deposit of ${formatNaira(sociopaySession.amount)} confirmed and credited to your wallet!`
+          );
+          setSociopaySession(null);
+          await onRefreshBalance?.();
+          return true;
+        }
+
+        if (!silent) {
+          setStatusFeedback(
+            "Payment is still pending confirmation from Sociopay. If you just completed it, wait a few seconds and try again."
+          );
+        }
+        return false;
+      } catch (err) {
+        if (!silent) {
+          setStatusFeedback(err instanceof Error ? err.message : "Status verification failed");
+        }
+        return false;
+      } finally {
+        if (!silent) {
+          setIsCheckingStatus(false);
+        }
       }
-    } catch (err) {
-      setStatusFeedback(err instanceof Error ? err.message : "Status verification failed");
-    } finally {
-      setIsCheckingStatus(false);
-    }
+    },
+    [sociopaySession, onRefreshBalance]
+  );
+
+  // Auto-poll payment status every 5s while a Sociopay checkout session is active
+  useEffect(() => {
+    if (!sociopaySession?.reference) return;
+    let attempts = 0;
+    const interval = setInterval(async () => {
+      attempts += 1;
+      const done = await checkSociopayStatus(true);
+      if (done || attempts >= 60) {
+        clearInterval(interval);
+      }
+    }, 5000);
+
+    return () => clearInterval(interval);
+  }, [sociopaySession?.reference, checkSociopayStatus]);
+
+  const handleVerifySociopay = () => {
+    void checkSociopayStatus(false);
   };
 
   const amountToFund = Number(customAmount) || 0;
+  const isBelowMinimum = amountToFund < MIN_DEPOSIT_AMOUNT;
 
   return (
     <div className={styles.walletContainer}>
@@ -252,12 +314,52 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
             </div>
           </div>
 
+          {sociopaySession.accountDetails && (
+            <div className={styles.dedicatedAccountCard}>
+              <div className={styles.accountHeader}>
+                <span>Bank Name</span>
+                <strong style={{ color: "#0b132b", fontSize: "0.875rem" }}>
+                  {sociopaySession.accountDetails.bankName}
+                </strong>
+              </div>
+              <div className={styles.accNumberRow}>
+                <span className={styles.accNumber}>
+                  {sociopaySession.accountDetails.accountNumber}
+                </span>
+                <button
+                  type="button"
+                  className={styles.presetBtn}
+                  style={{ padding: "6px 12px", fontSize: "0.75rem" }}
+                  onClick={() =>
+                    copyToClipboard(
+                      sociopaySession.accountDetails?.accountNumber || "",
+                      "soc_acc"
+                    )
+                  }
+                >
+                  {copiedKey === "soc_acc" ? (
+                    <Check size={14} color="#059669" />
+                  ) : (
+                    <Copy size={14} />
+                  )}
+                  <span>{copiedKey === "soc_acc" ? "Copied!" : "Copy"}</span>
+                </button>
+              </div>
+              <div className={styles.accountHeader}>
+                <span>Account Name</span>
+                <strong style={{ color: "#0b132b", fontSize: "0.875rem" }}>
+                  {sociopaySession.accountDetails.accountName}
+                </strong>
+              </div>
+            </div>
+          )}
+
           <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
             {sociopaySession.checkoutUrl && (
               <a
                 href={sociopaySession.checkoutUrl}
                 target="_blank"
-                rel="noopener noreferrer"
+                rel="noopener"
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
@@ -345,17 +447,28 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
 
             {/* Custom Amount Input */}
             <div className={styles.inputGroup} style={{ marginTop: "4px" }}>
-              <label htmlFor="customAmount">Or Enter Custom Amount (NGN):</label>
+              <label htmlFor="customAmount">
+                Or Enter Custom Amount (NGN — Min {formatNaira(MIN_DEPOSIT_AMOUNT)}):
+              </label>
               <div className={styles.customAmountInputWrapper}>
                 <span className={styles.nairaPrefix}>₦</span>
                 <input
                   id="customAmount"
                   type="text"
+                  inputMode="numeric"
                   value={customAmount}
                   onChange={handleCustomChange}
-                  placeholder="25000"
+                  placeholder="1000"
                 />
               </div>
+              {(amountError || isBelowMinimum) && (
+                <div className={styles.errorMessage} style={{ marginTop: "6px" }}>
+                  <AlertCircle size={14} />
+                  <span>
+                    {amountError || `Minimum deposit amount is ${formatNaira(MIN_DEPOSIT_AMOUNT)}.`}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Deposit Method Picker (Sociopay vs PalmPay) */}
@@ -412,46 +525,57 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
                   <h4 className={styles.stepTitle}>Transfer to Official Receiving Account</h4>
                 </div>
 
-                <div className={styles.transferAmountCallout}>
-                  <span>Amount to Transfer:</span>
-                  <strong>{formatNaira(amountToFund)}</strong>
-                </div>
-
-                <div className={styles.dedicatedAccountCard}>
-                  <div className={styles.accountHeader}>
-                    <span>Bank Name</span>
-                    <strong style={{ color: "#0b132b", fontSize: "0.875rem" }}>PalmPay</strong>
+                {isBelowMinimum ? (
+                  <div className={styles.errorMessage}>
+                    <AlertCircle size={14} />
+                    <span>
+                      Enter at least {formatNaira(MIN_DEPOSIT_AMOUNT)} above to view receiving account details.
+                    </span>
                   </div>
+                ) : (
+                  <>
+                    <div className={styles.transferAmountCallout}>
+                      <span>Amount to Transfer:</span>
+                      <strong>{formatNaira(amountToFund)}</strong>
+                    </div>
 
-                  <div className={styles.accountHeader}>
-                    <span>Account Number</span>
-                    <span style={{ color: "#059669", fontWeight: 700 }}>Verified Receiving</span>
-                  </div>
+                    <div className={styles.dedicatedAccountCard}>
+                      <div className={styles.accountHeader}>
+                        <span>Bank Name</span>
+                        <strong style={{ color: "#0b132b", fontSize: "0.875rem" }}>PalmPay</strong>
+                      </div>
 
-                  <div className={styles.accNumberRow}>
-                    <span className={styles.accNumber}>7061449557</span>
-                    <button
-                      type="button"
-                      className={styles.presetBtn}
-                      style={{ padding: "6px 12px", fontSize: "0.75rem" }}
-                      onClick={() => copyToClipboard("7061449557", "acc_num")}
-                    >
-                      {copiedKey === "acc_num" ? (
-                        <Check size={14} color="#059669" />
-                      ) : (
-                        <Copy size={14} />
-                      )}
-                      <span>{copiedKey === "acc_num" ? "Copied!" : "Copy"}</span>
-                    </button>
-                  </div>
+                      <div className={styles.accountHeader}>
+                        <span>Account Number</span>
+                        <span style={{ color: "#059669", fontWeight: 700 }}>Verified Receiving</span>
+                      </div>
 
-                  <div className={styles.accountHeader}>
-                    <span>Account Name</span>
-                    <strong style={{ color: "#0b132b", fontSize: "0.875rem" }}>
-                      Nathaniel Chinwendu
-                    </strong>
-                  </div>
-                </div>
+                      <div className={styles.accNumberRow}>
+                        <span className={styles.accNumber}>7061449557</span>
+                        <button
+                          type="button"
+                          className={styles.presetBtn}
+                          style={{ padding: "6px 12px", fontSize: "0.75rem" }}
+                          onClick={() => copyToClipboard("7061449557", "acc_num")}
+                        >
+                          {copiedKey === "acc_num" ? (
+                            <Check size={14} color="#059669" />
+                          ) : (
+                            <Copy size={14} />
+                          )}
+                          <span>{copiedKey === "acc_num" ? "Copied!" : "Copy"}</span>
+                        </button>
+                      </div>
+
+                      <div className={styles.accountHeader}>
+                        <span>Account Name</span>
+                        <strong style={{ color: "#0b132b", fontSize: "0.875rem" }}>
+                          Nathaniel Chinwendu
+                        </strong>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* STEP 3: Demand Sender Account Name */}
@@ -530,7 +654,8 @@ export const WalletTab: React.FC<WalletTabProps> = ({ balance, onFundWallet }) =
               id="submitFundRequestBtn"
               className={styles.submitFundBtn}
               onClick={handleInitiateFunding}
-              disabled={isProcessing}
+              disabled={isProcessing || isBelowMinimum}
+              style={isBelowMinimum ? { opacity: 0.55, cursor: "not-allowed" } : undefined}
             >
               <Zap size={16} />
               <span>

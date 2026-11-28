@@ -6,6 +6,16 @@ import { formatNaira } from "@/lib/utils/format";
 
 export const dynamic = "force-dynamic";
 
+function parseNumericAmount(value: unknown): number {
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  if (typeof value === "string") {
+    const cleaned = value.replace(/[^0-9.-]/g, "");
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
 /**
  * GET /api/webhooks/sociopay
  * Health check & webhook registration verification
@@ -94,19 +104,35 @@ export async function POST(request: NextRequest) {
         ""
     ).trim();
 
-    const amount = Number(data.amount ?? data.amount_paid ?? body.amount ?? 0);
-    const settlement = Number(
+    const bodyCustomer = (
+      body.customer && typeof body.customer === "object" ? body.customer : {}
+    ) as Record<string, unknown>;
+
+    const amount = parseNumericAmount(
+      data.amount ?? data.amount_paid ?? body.amount ?? body.amount_paid ?? 0
+    );
+    const settlement = parseNumericAmount(
       data.settlement ?? data.settlement_amount ?? body.settlement ?? amount
     );
-    const fee = Number(data.fee ?? body.fee ?? 0);
+    const fee = parseNumericAmount(data.fee ?? body.fee ?? 0);
     const currency = String(data.currency || body.currency || "NGN");
 
-    const customerEmail = String(customer.email || data.email || body.email || "")
+    const customerEmail = String(
+      customer.email ||
+        data.email ||
+        data.customer_email ||
+        data.payer_email ||
+        bodyCustomer.email ||
+        body.email ||
+        ""
+    )
       .trim()
       .toLowerCase();
-    const customerName = String(customer.name || data.name || "").trim();
+    const customerName = String(
+      customer.name || data.name || bodyCustomer.name || ""
+    ).trim();
     const customerAccountNumber = String(
-      customer.account_number || data.account_number || ""
+      customer.account_number || data.account_number || bodyCustomer.account_number || ""
     ).trim();
 
     const status = String(
@@ -177,16 +203,34 @@ export async function POST(request: NextRequest) {
       : null;
 
     if (!walletTx && matchedUser) {
-      walletTx = await prisma.walletTransaction.findFirst({
-        where: {
-          userId: matchedUser.id,
-          gateway: "sociopay",
-          status: "PENDING",
-          ...(amount > 0 ? { amount } : {}),
-        },
-        orderBy: { createdAt: "desc" },
-        include: { user: true },
-      });
+      // 1st try: exact amount match on the user's most recent PENDING Sociopay deposit
+      if (amount > 0) {
+        walletTx = await prisma.walletTransaction.findFirst({
+          where: {
+            userId: matchedUser.id,
+            gateway: "sociopay",
+            status: "PENDING",
+            amount,
+          },
+          orderBy: { createdAt: "desc" },
+          include: { user: true },
+        });
+      }
+
+      // 2nd try: most recent PENDING Sociopay deposit within 24h (handles fee/rounding differences)
+      if (!walletTx) {
+        const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        walletTx = await prisma.walletTransaction.findFirst({
+          where: {
+            userId: matchedUser.id,
+            gateway: "sociopay",
+            status: "PENDING",
+            createdAt: { gte: twentyFourHoursAgo },
+          },
+          orderBy: { createdAt: "desc" },
+          include: { user: true },
+        });
+      }
     }
 
     if (walletTx) {
@@ -207,6 +251,7 @@ export async function POST(request: NextRequest) {
           where: { id: walletTx.id },
           data: {
             status: "SUCCESS",
+            amount: creditAmount,
             gateway: "sociopay",
             description: updatedDescription,
           },
