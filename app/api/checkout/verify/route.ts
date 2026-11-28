@@ -44,6 +44,67 @@ export async function POST(request: NextRequest) {
 
 async function handleVerification(reference: string, gateway: PaymentGateway) {
   try {
+    const isSociopay =
+      gateway === "sociopay" || reference.startsWith("SOC-") || reference.startsWith("DSP-");
+
+    // Sociopay confirms payments exclusively via POST /api/webhooks/sociopay.
+    // Never auto-credit an unpaid Sociopay reference on client polling — only report DB status.
+    if (isSociopay) {
+      const walletTx = await prisma.walletTransaction.findFirst({
+        where: {
+          OR: [
+            { reference },
+            { description: { contains: `[sociopay:${reference}]` } },
+          ],
+        },
+      });
+
+      if (walletTx) {
+        const isPaid = walletTx.status === "SUCCESS";
+        return NextResponse.json({
+          success: true,
+          verified: isPaid,
+          type: "wallet",
+          status: walletTx.status,
+          message: isPaid
+            ? "Payment confirmed by Sociopay and wallet credited."
+            : "Payment is still awaiting Sociopay webhook confirmation.",
+          reference,
+          gateway: "sociopay",
+        });
+      }
+
+      const order = await prisma.order.findFirst({
+        where: {
+          OR: [{ paymentReference: reference }, { orderNumber: reference }],
+        },
+      });
+
+      if (order) {
+        const isPaid = order.status === "COMPLETED";
+        return NextResponse.json({
+          success: true,
+          verified: isPaid,
+          type: "order",
+          status: order.status,
+          message: isPaid
+            ? "Order payment confirmed by Sociopay."
+            : "Order payment is still awaiting Sociopay webhook confirmation.",
+          reference,
+          gateway: "sociopay",
+        });
+      }
+
+      return NextResponse.json({
+        success: true,
+        verified: false,
+        status: "PENDING",
+        message: "Payment not yet confirmed by Sociopay webhook.",
+        reference,
+        gateway: "sociopay",
+      });
+    }
+
     const verification = await verifyPayment(reference, gateway);
 
     if (verification.verified) {

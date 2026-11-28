@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { verifySociopayWebhookSignature } from "@/lib/services/sociopay";
 import { getTelegramConfig, sendTelegramMessage } from "@/lib/services/telegram";
 import { formatNaira } from "@/lib/utils/format";
 
@@ -19,42 +20,102 @@ export async function GET() {
 
 /**
  * POST /api/webhooks/sociopay
- * Receives automated real-time transaction notifications from Sociopay.
- * Automatically credits user Naira wallets and fulfills orders.
+ * Receives automated real-time transaction notifications from dSociopay.
+ *
+ * Official payload format (https://dsociopa.readme.io/reference/webhook-documentation):
+ * Header: dSociopay-Signature (HMAC-SHA256 hex digest of raw request body)
+ * Body:
+ * {
+ *   "event": "payment_received",
+ *   "data": {
+ *     "transaction_id": "PLwUu2dPJ2kSJSHcUNn3cT",
+ *     "amount": "10.0",
+ *     "fee": "0.0992",
+ *     "settlement": "9.9008",
+ *     "currency": "NGN",
+ *     "customer": {
+ *       "name": "dSocio (dSociosms)",
+ *       "email": "dsociocompany@gmail.com",
+ *       "account_number": "0776620402"
+ *     }
+ *   }
+ * }
  */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => null);
+    // 1. Verify HMAC-SHA256 signature against the exact raw request body
+    const signature =
+      request.headers.get("dsociopay-signature") ||
+      request.headers.get("dSociopay-Signature");
 
-    if (!body) {
-      return NextResponse.json({ success: false, error: "Empty payload" }, { status: 400 });
+    if (!signature) {
+      return NextResponse.json({ error: "Missing signature" }, { status: 400 });
     }
 
-    console.log("[Sociopay Webhook] Received payload:", JSON.stringify(body));
+    const rawBody = await request.text();
+    if (!rawBody) {
+      return NextResponse.json({ error: "Empty payload" }, { status: 400 });
+    }
 
-    // Extract transaction details from various common payload structures
-    const event = body.event || body.type || body.action || "payment.success";
-    const data = body.data || body.payload || body;
+    if (!verifySociopayWebhookSignature(rawBody, signature)) {
+      console.warn("[Sociopay Webhook] Invalid dSociopay-Signature header");
+      return NextResponse.json({ error: "Invalid signature" }, { status: 403 });
+    }
 
-    const reference =
-      data.reference ||
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON format" }, { status: 400 });
+    }
+
+    console.log("[Sociopay Webhook] Verified payload:", rawBody);
+
+    const event = String(body.event || body.type || body.action || "").toLowerCase();
+    const data = (
+      body.data && typeof body.data === "object"
+        ? body.data
+        : body.payload && typeof body.payload === "object"
+          ? body.payload
+          : body
+    ) as Record<string, unknown>;
+    const customer = (
+      data.customer && typeof data.customer === "object" ? data.customer : {}
+    ) as Record<string, unknown>;
+
+    const transactionId = String(
       data.transaction_id ||
-      data.tx_ref ||
-      data.txRef ||
-      data.transaction_reference ||
-      body.reference;
+        data.reference ||
+        data.tx_ref ||
+        data.txRef ||
+        data.transaction_reference ||
+        body.transaction_id ||
+        body.reference ||
+        ""
+    ).trim();
 
-    const rawAmount = data.amount || body.amount || 0;
-    const amount = Number(rawAmount);
+    const amount = Number(data.amount ?? data.amount_paid ?? body.amount ?? 0);
+    const settlement = Number(
+      data.settlement ?? data.settlement_amount ?? body.settlement ?? amount
+    );
+    const fee = Number(data.fee ?? body.fee ?? 0);
+    const currency = String(data.currency || body.currency || "NGN");
 
-    const status = (
-      data.status ||
-      data.payment_status ||
-      body.status ||
-      ""
+    const customerEmail = String(customer.email || data.email || body.email || "")
+      .trim()
+      .toLowerCase();
+    const customerName = String(customer.name || data.name || "").trim();
+    const customerAccountNumber = String(
+      customer.account_number || data.account_number || ""
+    ).trim();
+
+    const status = String(
+      data.status || data.payment_status || body.status || ""
     ).toLowerCase();
 
     const isSuccessful =
+      event === "payment_received" ||
+      event.includes("payment_received") ||
       event.includes("success") ||
       event.includes("paid") ||
       status === "success" ||
@@ -62,139 +123,230 @@ export async function POST(request: NextRequest) {
       status === "paid" ||
       status === "completed";
 
-    if (!reference) {
-      console.warn("[Sociopay Webhook] Missing reference in payload");
-      return NextResponse.json({ success: false, error: "Reference missing" }, { status: 400 });
+    if (!transactionId) {
+      console.warn("[Sociopay Webhook] Missing transaction_id in payload");
+      return NextResponse.json({ error: "Transaction ID missing" }, { status: 400 });
     }
 
     if (!isSuccessful) {
-      console.log(`[Sociopay Webhook] Transaction ${reference} status is '${status}' (not successful). No action taken.`);
-      return NextResponse.json({ success: true, message: `Ignored status: ${status}` });
+      console.log(
+        `[Sociopay Webhook] Ignored non-success event='${event}' status='${status}' for ${transactionId}`
+      );
+      return NextResponse.json(
+        { status: "ignored", event, transaction_id: transactionId },
+        { status: 200 }
+      );
     }
 
-    // 1. Check if this is a Wallet Funding transaction
-    const walletTx = await prisma.walletTransaction.findFirst({
+    // 2. Idempotency check: prevent duplicate crediting on webhook retries
+    const duplicateWalletTx = await prisma.walletTransaction.findFirst({
+      where: {
+        status: "SUCCESS",
+        OR: [
+          { reference: transactionId },
+          { description: { contains: `[sociopay:${transactionId}]` } },
+        ],
+      },
+    });
+
+    if (duplicateWalletTx) {
+      return NextResponse.json(
+        { status: "duplicate", message: `Transaction ${transactionId} already processed.` },
+        { status: 200 }
+      );
+    }
+
+    const sociopayTag = `[sociopay:${transactionId}]`;
+
+    // 3. Match pending WalletTransaction by Sociopay transaction_id first
+    let walletTx = await prisma.walletTransaction.findFirst({
       where: {
         OR: [
-          { reference: reference },
-          { reference: { startsWith: reference } },
+          { reference: transactionId },
+          { description: { contains: sociopayTag } },
         ],
       },
       include: { user: true },
     });
 
+    // Fallback: match the customer's most recent PENDING Sociopay wallet funding by email (+ amount)
+    const matchedUser = customerEmail
+      ? await prisma.user.findFirst({
+          where: { email: { equals: customerEmail, mode: "insensitive" } },
+        })
+      : null;
+
+    if (!walletTx && matchedUser) {
+      walletTx = await prisma.walletTransaction.findFirst({
+        where: {
+          userId: matchedUser.id,
+          gateway: "sociopay",
+          status: "PENDING",
+          ...(amount > 0 ? { amount } : {}),
+        },
+        orderBy: { createdAt: "desc" },
+        include: { user: true },
+      });
+    }
+
     if (walletTx) {
       if (walletTx.status === "SUCCESS") {
-        return NextResponse.json({
-          success: true,
-          message: `Wallet transaction ${reference} already credited.`,
-        });
+        return NextResponse.json(
+          { status: "duplicate", message: `Wallet transaction ${transactionId} already credited.` },
+          { status: 200 }
+        );
       }
 
       const creditAmount = amount > 0 ? amount : walletTx.amount;
+      const updatedDescription = walletTx.description?.includes(sociopayTag)
+        ? walletTx.description
+        : `${walletTx.description || "Sociopay deposit"} ${sociopayTag}`.trim();
 
-      // Atomically mark transaction as SUCCESS and increment user balance
       const [, updatedUser] = await prisma.$transaction([
         prisma.walletTransaction.update({
           where: { id: walletTx.id },
           data: {
             status: "SUCCESS",
             gateway: "sociopay",
+            description: updatedDescription,
           },
         }),
         prisma.user.update({
           where: { id: walletTx.userId },
           data: {
-            balance: {
-              increment: creditAmount,
-            },
+            balance: { increment: creditAmount },
           },
         }),
       ]);
 
-      // Alert Nathaniel Chinwendu on Telegram
-      try {
-        const { adminChatId } = getTelegramConfig();
-        if (adminChatId) {
-          await sendTelegramMessage(
-            adminChatId,
-            `⚡ <b>Instant Sociopay Payment Credited!</b>\n` +
-              `• <b>Ref:</b> <code>${reference}</code>\n` +
-              `• <b>Amount:</b> ${formatNaira(creditAmount)}\n` +
-              `• <b>Customer:</b> ${walletTx.user?.email || walletTx.userId}\n` +
-              `• <b>New Balance:</b> ${formatNaira(updatedUser.balance)}\n` +
-              `• <b>Gateway:</b> Sociopay Automated`
-          );
-        }
-      } catch (tgErr) {
-        console.warn("[Sociopay Webhook] Telegram alert error:", tgErr);
-      }
+      await notifyAdmin(
+        `⚡ <b>Instant Sociopay Payment Credited!</b>\n` +
+          `• <b>Tx ID:</b> <code>${transactionId}</code>\n` +
+          `• <b>Ref:</b> <code>${walletTx.reference}</code>\n` +
+          `• <b>Amount Paid:</b> ${formatNaira(creditAmount)} (${currency})\n` +
+          `• <b>Settlement:</b> ${formatNaira(settlement)} (Fee: ${formatNaira(fee)})\n` +
+          `• <b>Customer:</b> ${walletTx.user?.email || customerEmail || walletTx.userId}\n` +
+          `• <b>New Balance:</b> ${formatNaira(updatedUser.balance)}`
+      );
 
-      return NextResponse.json({
-        success: true,
-        message: `Wallet credited with ${formatNaira(creditAmount)}`,
-      });
+      return NextResponse.json(
+        { status: "success", message: `Wallet credited with ${formatNaira(creditAmount)}` },
+        { status: 200 }
+      );
     }
 
-    // 2. Check if this is an Order Payment
-    const order = await prisma.order.findFirst({
+    // 4. Match Order by reference/transaction_id or by customer email + amount
+    let order = await prisma.order.findFirst({
       where: {
         OR: [
-          { paymentReference: reference },
-          { orderNumber: reference },
-          ...(data.orderId ? [{ orderNumber: data.orderId }, { id: data.orderId }] : []),
+          { paymentReference: transactionId },
+          { orderNumber: transactionId },
+          ...(data.orderId
+            ? [{ orderNumber: String(data.orderId) }, { id: String(data.orderId) }]
+            : []),
         ],
       },
     });
 
+    if (!order && customerEmail) {
+      order = await prisma.order.findFirst({
+        where: {
+          customerEmail: { equals: customerEmail, mode: "insensitive" },
+          paymentGateway: "sociopay",
+          status: { not: "COMPLETED" },
+          ...(amount > 0 ? { totalPrice: amount } : {}),
+        },
+        orderBy: { createdAt: "desc" },
+      });
+    }
+
     if (order) {
+      if (order.status === "COMPLETED") {
+        return NextResponse.json(
+          { status: "duplicate", message: `Order #${order.orderNumber} already completed.` },
+          { status: 200 }
+        );
+      }
+
       const updatedOrder = await prisma.order.update({
         where: { id: order.id },
         data: {
           status: "COMPLETED",
           paymentGateway: "sociopay",
-          paymentReference: reference,
+          paymentReference: transactionId,
           notes: order.notes
-            ? `${order.notes} • Paid via Sociopay Instant Webhook`
-            : "Paid via Sociopay Instant Webhook",
+            ? `${order.notes} • Paid via Sociopay Webhook (${transactionId})`
+            : `Paid via Sociopay Webhook (${transactionId})`,
         },
       });
 
-      // Alert Admin on Telegram
-      try {
-        const { adminChatId } = getTelegramConfig();
-        if (adminChatId) {
-          await sendTelegramMessage(
-            adminChatId,
-            `🛍️ <b>Sociopay Order Payment Verified!</b>\n` +
-              `• <b>Order:</b> <code>#${order.orderNumber}</code>\n` +
-              `• <b>Item:</b> ${order.productTitle}\n` +
-              `• <b>Amount:</b> ${formatNaira(order.totalPrice)}\n` +
-              `• <b>Buyer:</b> ${order.customerEmail}\n` +
-              `• <b>Status:</b> COMPLETED (Credentials Delivered)`
-          );
-        }
-      } catch (tgErr) {
-        console.warn("[Sociopay Webhook] Telegram order alert error:", tgErr);
-      }
+      await notifyAdmin(
+        `🛍️ <b>Sociopay Order Payment Verified!</b>\n` +
+          `• <b>Order:</b> <code>#${order.orderNumber}</code>\n` +
+          `• <b>Tx ID:</b> <code>${transactionId}</code>\n` +
+          `• <b>Item:</b> ${order.productTitle}\n` +
+          `• <b>Amount:</b> ${formatNaira(amount > 0 ? amount : order.totalPrice)}\n` +
+          `• <b>Buyer:</b> ${order.customerEmail}\n` +
+          `• <b>Status:</b> COMPLETED`
+      );
 
-      return NextResponse.json({
-        success: true,
-        message: `Order #${order.orderNumber} fulfilled via Sociopay`,
-        data: updatedOrder,
-      });
+      return NextResponse.json(
+        { status: "success", message: `Order #${order.orderNumber} fulfilled`, data: updatedOrder },
+        { status: 200 }
+      );
     }
 
-    console.log(`[Sociopay Webhook] Transaction ${reference} received but no matching order or wallet found.`);
-    return NextResponse.json({
-      success: true,
-      message: "Webhook processed, reference logged",
-    });
+    // 5. Direct Sociopay deposit (e.g. customer transferred directly to their virtual account)
+    if (matchedUser && amount > 0) {
+      const [, updatedUser] = await prisma.$transaction([
+        prisma.walletTransaction.create({
+          data: {
+            userId: matchedUser.id,
+            type: "FUNDING",
+            amount,
+            currency: "₦",
+            status: "SUCCESS",
+            reference: transactionId,
+            gateway: "sociopay",
+            description: `Sociopay automated deposit from ${customerName || customerEmail}${
+              customerAccountNumber ? ` (${customerAccountNumber})` : ""
+            } ${sociopayTag}`,
+          },
+        }),
+        prisma.user.update({
+          where: { id: matchedUser.id },
+          data: {
+            balance: { increment: amount },
+          },
+        }),
+      ]);
+
+      await notifyAdmin(
+        `⚡ <b>Direct Sociopay Wallet Deposit Credited!</b>\n` +
+          `• <b>Tx ID:</b> <code>${transactionId}</code>\n` +
+          `• <b>Amount Paid:</b> ${formatNaira(amount)} (${currency})\n` +
+          `• <b>Settlement:</b> ${formatNaira(settlement)} (Fee: ${formatNaira(fee)})\n` +
+          `• <b>Customer:</b> ${matchedUser.email}\n` +
+          `• <b>New Balance:</b> ${formatNaira(updatedUser.balance)}`
+      );
+
+      return NextResponse.json(
+        { status: "success", message: `Wallet credited with ${formatNaira(amount)}` },
+        { status: 200 }
+      );
+    }
+
+    console.log(
+      `[Sociopay Webhook] Verified payment ${transactionId} (${customerEmail || "no email"}) had no matching user, wallet tx, or order.`
+    );
+    return NextResponse.json(
+      { status: "success", message: "Webhook verified and logged" },
+      { status: 200 }
+    );
   } catch (error) {
     console.error("[Sociopay Webhook] Exception:", error);
     return NextResponse.json(
       {
-        success: false,
         error: error instanceof Error ? error.message : "Webhook handler failed",
       },
       { status: 500 }
@@ -202,3 +354,13 @@ export async function POST(request: NextRequest) {
   }
 }
 
+async function notifyAdmin(message: string) {
+  try {
+    const { adminChatId } = getTelegramConfig();
+    if (adminChatId) {
+      await sendTelegramMessage(adminChatId, message);
+    }
+  } catch (tgErr) {
+    console.warn("[Sociopay Webhook] Telegram alert error:", tgErr);
+  }
+}

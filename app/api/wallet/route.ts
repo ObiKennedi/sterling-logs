@@ -105,6 +105,16 @@ export async function POST(request: NextRequest) {
         },
       });
 
+      // Persist Sociopay's generated transaction ID so the webhook can match directly
+      if (socioRes.transactionId && socioRes.transactionId !== txRef) {
+        await prisma.walletTransaction.update({
+          where: { id: transaction.id },
+          data: {
+            description: `${transaction.description} [sociopay:${socioRes.transactionId}]`,
+          },
+        });
+      }
+
       return NextResponse.json({
         success: true,
         message: "Sociopay payment session initiated. Proceed to checkout to complete top-up.",

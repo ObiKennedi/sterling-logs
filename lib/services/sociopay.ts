@@ -222,38 +222,59 @@ export async function createSociopayVirtualAccount(params: {
 }
 
 /**
- * Verifies a transaction status directly
+ * Sociopay does not expose a REST transaction status polling endpoint;
+ * payment confirmation is delivered asynchronously via POST /api/webhooks/sociopay.
+ * Database verification is handled in /api/checkout/verify.
  */
 export async function verifySociopayPayment(
   reference: string
 ): Promise<SociopayVerificationResponse> {
-  const isValidFormat =
-    Boolean(reference) &&
-    (reference.startsWith("SOC-") || reference.startsWith("TX-") || reference.length >= 6);
-
   return {
     success: true,
-    verified: isValidFormat,
+    verified: false,
     reference,
-    status: isValidFormat ? "pending_or_verified" : "unknown",
+    status: "awaiting_webhook",
   };
 }
 
 /**
- * Verifies incoming dSociopay-Signature header using HMAC-SHA256
+ * Verifies incoming dSociopay-Signature header using HMAC-SHA256 over the raw request body.
+ * Supports SOCIOPAY_WEBHOOK_SECRET (if configured) or SOCIOPAY_SECRET_KEY.
  */
 export function verifySociopayWebhookSignature(
   rawBody: string,
   signature: string
 ): boolean {
   if (!signature) return false;
-  try {
-    const config = getSociopayConfig();
-    const hmac = crypto.createHmac("sha256", config.secretKey.trim());
-    hmac.update(rawBody);
-    const expected = hmac.digest("hex");
-    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
-  } catch {
-    return false;
+  const config = getSociopayConfig();
+  const secrets = Array.from(
+    new Set(
+      [process.env.SOCIOPAY_WEBHOOK_SECRET, config.secretKey]
+        .filter((s): s is string => Boolean(s && s.trim()))
+        .map((s) => s.trim())
+    )
+  );
+
+  const sigBuf = Buffer.from(signature.trim().toLowerCase(), "utf8");
+
+  for (const secret of secrets) {
+    try {
+      const expected = crypto
+        .createHmac("sha256", secret)
+        .update(rawBody, "utf8")
+        .digest("hex")
+        .toLowerCase();
+      const expectedBuf = Buffer.from(expected, "utf8");
+      if (
+        expectedBuf.length === sigBuf.length &&
+        crypto.timingSafeEqual(expectedBuf, sigBuf)
+      ) {
+        return true;
+      }
+    } catch {
+      // Try next secret
+    }
   }
+
+  return false;
 }
