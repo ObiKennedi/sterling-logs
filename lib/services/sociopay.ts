@@ -35,6 +35,7 @@ export interface SociopayInitiationResponse {
   success: boolean;
   reference: string;
   transactionId?: string;
+  paymentReference?: string;
   checkoutUrl?: string;
   accountDetails?: {
     bankName: string;
@@ -93,8 +94,8 @@ function resolveSafeRedirectLink(callbackUrl?: string): string {
     }
   }
 
-  // Fallback to live production domain so checkout.paga.com never returns 403
-  return "https://sterlinglogs.com/dashboard";
+  // Fallback to canonical live production domain (avoids 308 redirect & Paga 403)
+  return "https://www.sterlinglogs.com/dashboard";
 }
 
 /**
@@ -130,10 +131,19 @@ export async function initiateSociopayPayment(
     const data = await res.json().catch(() => null);
 
     if (res.ok && data?.status === "success" && data?.payment_link) {
+      let paymentReference: string | undefined;
+      try {
+        const parsedLink = new URL(data.payment_link);
+        paymentReference = parsedLink.searchParams.get("payment_reference") || undefined;
+      } catch {
+        // Ignore if link cannot be parsed
+      }
+
       return {
         success: true,
         reference,
         transactionId: data.id || reference,
+        paymentReference,
         checkoutUrl: data.payment_link,
         instructions: `Proceed to the Sociopay checkout window to complete your payment of ₦${amount.toLocaleString()}. Payment options: Card, USSD, and Bank Transfer.`,
         raw: data,
@@ -249,7 +259,7 @@ export function verifySociopayWebhookSignature(
   const config = getSociopayConfig();
   const secrets = Array.from(
     new Set(
-      [process.env.SOCIOPAY_WEBHOOK_SECRET, config.secretKey]
+      [process.env.SOCIOPAY_WEBHOOK_SECRET, config.secretKey, config.publicKey]
         .filter((s): s is string => Boolean(s && s.trim()))
         .map((s) => s.trim())
     )

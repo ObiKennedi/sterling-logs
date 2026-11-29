@@ -59,6 +59,10 @@ export async function POST(request: NextRequest) {
       request.headers.get("dSociopay-Signature");
 
     if (!signature) {
+      console.warn(
+        "[Sociopay Webhook] Missing dSociopay-Signature header. Received headers:",
+        Array.from(request.headers.keys()).join(", ")
+      );
       return NextResponse.json({ error: "Missing signature" }, { status: 400 });
     }
 
@@ -68,7 +72,15 @@ export async function POST(request: NextRequest) {
     }
 
     if (!verifySociopayWebhookSignature(rawBody, signature)) {
-      console.warn("[Sociopay Webhook] Invalid dSociopay-Signature header");
+      console.warn(
+        "[Sociopay Webhook] Invalid dSociopay-Signature header.",
+        "sigPrefix=",
+        signature.slice(0, 12),
+        "hasWebhookSecretEnv=",
+        Boolean(process.env.SOCIOPAY_WEBHOOK_SECRET),
+        "bodyPreview=",
+        rawBody.slice(0, 300)
+      );
       return NextResponse.json({ error: "Invalid signature" }, { status: 403 });
     }
 
@@ -171,6 +183,7 @@ export async function POST(request: NextRequest) {
         OR: [
           { reference: transactionId },
           { description: { contains: `[sociopay:${transactionId}]` } },
+          { description: { contains: `[sociopay-ref:${transactionId}]` } },
         ],
       },
     });
@@ -184,12 +197,13 @@ export async function POST(request: NextRequest) {
 
     const sociopayTag = `[sociopay:${transactionId}]`;
 
-    // 3. Match pending WalletTransaction by Sociopay transaction_id first
+    // 3. Match pending WalletTransaction by Sociopay transaction_id or Paga payment_reference first
     let walletTx = await prisma.walletTransaction.findFirst({
       where: {
         OR: [
           { reference: transactionId },
           { description: { contains: sociopayTag } },
+          { description: { contains: `[sociopay-ref:${transactionId}]` } },
         ],
       },
       include: { user: true },

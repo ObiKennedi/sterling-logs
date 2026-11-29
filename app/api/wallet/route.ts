@@ -109,12 +109,19 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Persist Sociopay's generated transaction ID so the webhook can match directly
+      // Persist Sociopay's generated IDs so the webhook can match directly
+      const sociopayTags: string[] = [];
       if (socioRes.transactionId && socioRes.transactionId !== txRef) {
+        sociopayTags.push(`[sociopay:${socioRes.transactionId}]`);
+      }
+      if (socioRes.paymentReference) {
+        sociopayTags.push(`[sociopay-ref:${socioRes.paymentReference}]`);
+      }
+      if (sociopayTags.length > 0) {
         await prisma.walletTransaction.update({
           where: { id: transaction.id },
           data: {
-            description: `${transaction.description} [sociopay:${socioRes.transactionId}]`,
+            description: `${transaction.description} ${sociopayTags.join(" ")}`,
           },
         });
       }
