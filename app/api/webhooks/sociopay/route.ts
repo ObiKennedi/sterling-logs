@@ -58,17 +58,23 @@ export async function POST(request: NextRequest) {
       request.headers.get("dsociopay-signature") ||
       request.headers.get("dSociopay-Signature");
 
-    if (!signature) {
-      console.warn(
-        "[Sociopay Webhook] Missing dSociopay-Signature header. Received headers:",
-        Array.from(request.headers.keys()).join(", ")
-      );
-      return NextResponse.json({ error: "Missing signature" }, { status: 400 });
-    }
-
     const rawBody = await request.text();
     if (!rawBody) {
       return NextResponse.json({ error: "Empty payload" }, { status: 400 });
+    }
+
+    if (!signature) {
+      const headerNames = Array.from(request.headers.keys()).join(", ");
+      console.warn(
+        "[Sociopay Webhook] Missing dSociopay-Signature header. Received headers:",
+        headerNames
+      );
+      await notifyAdmin(
+        `⚠️ <b>Sociopay Webhook Received Without Signature</b>\n` +
+          `• <b>Headers:</b> <code>${headerNames.slice(0, 200)}</code>\n` +
+          `• <b>Payload:</b> <code>${rawBody.slice(0, 250)}</code>`
+      );
+      return NextResponse.json({ error: "Missing signature" }, { status: 400 });
     }
 
     if (!verifySociopayWebhookSignature(rawBody, signature)) {
@@ -80,6 +86,12 @@ export async function POST(request: NextRequest) {
         Boolean(process.env.SOCIOPAY_WEBHOOK_SECRET),
         "bodyPreview=",
         rawBody.slice(0, 300)
+      );
+      await notifyAdmin(
+        `⚠️ <b>Sociopay Webhook Signature Mismatch (403)</b>\n` +
+          `dSociopay sent a payment webhook, but <code>dSociopay-Signature</code> did not match your configured key.\n` +
+          `• Set your dSociopay dashboard's <b>Webhook Security Key</b> as <code>SOCIOPAY_WEBHOOK_SECRET</code> in Vercel.\n` +
+          `• <b>Payload Preview:</b> <code>${rawBody.slice(0, 250)}</code>`
       );
       return NextResponse.json({ error: "Invalid signature" }, { status: 403 });
     }
@@ -104,16 +116,31 @@ export async function POST(request: NextRequest) {
     const customer = (
       data.customer && typeof data.customer === "object" ? data.customer : {}
     ) as Record<string, unknown>;
+    const payer = (
+      data.payer && typeof data.payer === "object"
+        ? data.payer
+        : data.user && typeof data.user === "object"
+          ? data.user
+          : {}
+    ) as Record<string, unknown>;
 
     const transactionId = String(
       data.transaction_id ||
+        data.id ||
+        data.payment_reference ||
         data.reference ||
         data.tx_ref ||
         data.txRef ||
         data.transaction_reference ||
         body.transaction_id ||
+        body.id ||
+        body.payment_reference ||
         body.reference ||
         ""
+    ).trim();
+
+    const secondaryRef = String(
+      data.payment_reference || data.reference || data.id || body.payment_reference || ""
     ).trim();
 
     const bodyCustomer = (
@@ -121,7 +148,14 @@ export async function POST(request: NextRequest) {
     ) as Record<string, unknown>;
 
     const amount = parseNumericAmount(
-      data.amount ?? data.amount_paid ?? body.amount ?? body.amount_paid ?? 0
+      data.amount ??
+        data.amount_paid ??
+        body.amount ??
+        body.amount_paid ??
+        data.settlement ??
+        data.settlement_amount ??
+        body.settlement ??
+        0
     );
     const settlement = parseNumericAmount(
       data.settlement ?? data.settlement_amount ?? body.settlement ?? amount
@@ -131,6 +165,7 @@ export async function POST(request: NextRequest) {
 
     const customerEmail = String(
       customer.email ||
+        payer.email ||
         data.email ||
         data.customer_email ||
         data.payer_email ||
@@ -141,7 +176,7 @@ export async function POST(request: NextRequest) {
       .trim()
       .toLowerCase();
     const customerName = String(
-      customer.name || data.name || bodyCustomer.name || ""
+      customer.name || payer.name || data.name || bodyCustomer.name || ""
     ).trim();
     const customerAccountNumber = String(
       customer.account_number || data.account_number || bodyCustomer.account_number || ""
@@ -151,18 +186,32 @@ export async function POST(request: NextRequest) {
       data.status || data.payment_status || body.status || ""
     ).toLowerCase();
 
+    const isExplicitFailureOrPending =
+      /fail|declin|cancel|revers|pending|expir|refund|error/i.test(event) ||
+      /fail|declin|cancel|revers|pending|expir|refund|error/i.test(status);
+
+    // dSociopay's webhook docs show payloads both with event="payment_received" (no status)
+    // and flat payloads with transaction_id/amount/settlement (no event or status).
     const isSuccessful =
-      event === "payment_received" ||
-      event.includes("payment_received") ||
-      event.includes("success") ||
-      event.includes("paid") ||
-      status === "success" ||
-      status === "successful" ||
-      status === "paid" ||
-      status === "completed";
+      !isExplicitFailureOrPending &&
+      (event === "" && status === ""
+        ? amount > 0
+        : event === "payment_received" ||
+          event.includes("payment") ||
+          event.includes("received") ||
+          event.includes("credit") ||
+          event.includes("deposit") ||
+          event.includes("success") ||
+          event.includes("paid") ||
+          event.includes("complete") ||
+          status === "" ||
+          status === "success" ||
+          status === "successful" ||
+          status === "paid" ||
+          status === "completed");
 
     if (!transactionId) {
-      console.warn("[Sociopay Webhook] Missing transaction_id in payload");
+      console.warn("[Sociopay Webhook] Missing transaction_id in payload:", rawBody.slice(0, 300));
       return NextResponse.json({ error: "Transaction ID missing" }, { status: 400 });
     }
 
@@ -176,15 +225,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const refLookups = Array.from(new Set([transactionId, secondaryRef].filter(Boolean)));
+    const refOrConditions = refLookups.flatMap((ref) => [
+      { reference: ref },
+      { description: { contains: `[sociopay:${ref}]` } },
+      { description: { contains: `[sociopay-ref:${ref}]` } },
+    ]);
+
     // 2. Idempotency check: prevent duplicate crediting on webhook retries
     const duplicateWalletTx = await prisma.walletTransaction.findFirst({
       where: {
         status: "SUCCESS",
-        OR: [
-          { reference: transactionId },
-          { description: { contains: `[sociopay:${transactionId}]` } },
-          { description: { contains: `[sociopay-ref:${transactionId}]` } },
-        ],
+        OR: refOrConditions,
       },
     });
 
@@ -200,16 +252,12 @@ export async function POST(request: NextRequest) {
     // 3. Match pending WalletTransaction by Sociopay transaction_id or Paga payment_reference first
     let walletTx = await prisma.walletTransaction.findFirst({
       where: {
-        OR: [
-          { reference: transactionId },
-          { description: { contains: sociopayTag } },
-          { description: { contains: `[sociopay-ref:${transactionId}]` } },
-        ],
+        OR: refOrConditions,
       },
       include: { user: true },
     });
 
-    // Fallback: match the customer's most recent PENDING Sociopay wallet funding by email (+ amount)
+    // Fallback A: match the customer's most recent PENDING Sociopay wallet funding by email (+ amount)
     const matchedUser = customerEmail
       ? await prisma.user.findFirst({
           where: { email: { equals: customerEmail, mode: "insensitive" } },
@@ -244,6 +292,26 @@ export async function POST(request: NextRequest) {
           orderBy: { createdAt: "desc" },
           include: { user: true },
         });
+      }
+    }
+
+    // Fallback B: if webhook omitted customer.email, auto-match only when there is a single
+    // unambiguous PENDING Sociopay deposit with the exact same amount in the last 2 hours
+    if (!walletTx && !matchedUser && amount > 0) {
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      const recentExactMatches = await prisma.walletTransaction.findMany({
+        where: {
+          gateway: "sociopay",
+          status: "PENDING",
+          amount,
+          createdAt: { gte: twoHoursAgo },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 2,
+        include: { user: true },
+      });
+      if (recentExactMatches.length === 1) {
+        walletTx = recentExactMatches[0];
       }
     }
 
@@ -397,6 +465,13 @@ export async function POST(request: NextRequest) {
 
     console.log(
       `[Sociopay Webhook] Verified payment ${transactionId} (${customerEmail || "no email"}) had no matching user, wallet tx, or order.`
+    );
+    await notifyAdmin(
+      `⚠️ <b>Sociopay Payment Received — Unmatched User</b>\n` +
+        `• <b>Tx ID:</b> <code>${transactionId}</code>\n` +
+        `• <b>Amount:</b> ${formatNaira(amount)} (${currency})\n` +
+        `• <b>Email:</b> ${customerEmail || "none"}\n` +
+        `• <b>Payload:</b> <code>${rawBody.slice(0, 220)}</code>`
     );
     return NextResponse.json(
       { status: "success", message: "Webhook verified and logged" },

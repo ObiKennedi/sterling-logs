@@ -266,23 +266,28 @@ export function verifySociopayWebhookSignature(
   );
 
   const sigBuf = Buffer.from(signature.trim().toLowerCase(), "utf8");
+  const bodyVariants = rawBody.endsWith("\n")
+    ? [rawBody, rawBody.trimEnd()]
+    : [rawBody];
 
   for (const secret of secrets) {
-    try {
-      const expected = crypto
-        .createHmac("sha256", secret)
-        .update(rawBody, "utf8")
-        .digest("hex")
-        .toLowerCase();
-      const expectedBuf = Buffer.from(expected, "utf8");
-      if (
-        expectedBuf.length === sigBuf.length &&
-        crypto.timingSafeEqual(expectedBuf, sigBuf)
-      ) {
-        return true;
+    for (const payload of bodyVariants) {
+      try {
+        const expected = crypto
+          .createHmac("sha256", secret)
+          .update(payload, "utf8")
+          .digest("hex")
+          .toLowerCase();
+        const expectedBuf = Buffer.from(expected, "utf8");
+        if (
+          expectedBuf.length === sigBuf.length &&
+          crypto.timingSafeEqual(expectedBuf, sigBuf)
+        ) {
+          return true;
+        }
+      } catch {
+        // Try next variant/secret
       }
-    } catch {
-      // Try next secret
     }
   }
 
